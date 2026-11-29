@@ -102,9 +102,7 @@ let cron_jobs_for_server ip_address
   | None -> Ok None
   | Some jobs -> (
       let filtered =
-        List.filter
-          (fun (j : Config_file.cron_job) -> j.server.ip_address = ip_address)
-          jobs
+        List.filter (Config_file.is_declared_for ~ip_address) jobs
       in
       let with_tag acc (j : Config_file.cron_job) =
         let* jobs = acc in
@@ -228,13 +226,13 @@ let version_gate ~read_version ~service_name ~traefik_domain_name ~volumes
    is a parameter: it asks its question of every server, and what the parameter
    buys there is a decision made from a value rather than from a host.
 
-   That scope is a stated limit, not an oversight. Withdraw a job from
-   bondi.yaml and its files stay behind on the box; if it was the last cron job
-   for that server, or the operator deploys the service alone, [cron_jobs] is
-   [None] here and neither source is read, so no deploy can see the orphan it
-   left. Seeing it would mean reading both sources on every deploy, charging two
-   round trips per server to runs that have no cron jobs at all. [bondi status]
-   reads both unconditionally and is where the withdrawn job is caught; what
+   That scope is deliberate. Withdraw a job from bondi.yaml and, if it was the
+   last cron job for that server or the operator deploys the service alone,
+   [cron_jobs] is [None] here and neither source is read, so no deploy sees the
+   job it left. Seeing it would mean reading both sources on every deploy,
+   charging two round trips per server to runs that have no cron jobs at all.
+   [bondi setup] reads both on every run and is what removes the withdrawn job,
+   once an operator at a terminal confirms it; [bondi status] reports it. What
    deploy owes is the state of the servers it is about to write to.
 
    It answers lines and never a verdict. A divergence does not change the exit

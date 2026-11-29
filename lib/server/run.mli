@@ -56,6 +56,23 @@ val plan_for_payload :
     rather than an implied one. Separate from delivery so the routing is
     testable without a clock or a network. *)
 
+val env_for_job :
+  job:string ->
+  path:string ->
+  Json_helpers.string_map option ->
+  (Cron_secrets.env_file, string) result ->
+  (string list option, string) result
+(** The container's environment, from the payload's plain [env_vars] and what
+    {!Cron_secrets.read_env_file} answered for the file at [path], purely.
+
+    A job never starts without its secrets. A file that is
+    {!Cron_secrets.Absent} refuses the run with an [Error] naming [job] and
+    [path], and so does a file that could not be read; {!run} answers either as
+    a start that failed, before anything starts. A file that is there and holds
+    nothing is not missing: it gives the plain environment alone, and [None]
+    when that is empty too. On a key in both, the file wins
+    ({!Cron_secrets.merge}). No refusal names a value from either source. *)
+
 val networking_conf_of_network :
   string option -> Docker.Client.networking_config option
 (** The Docker networking configuration for a declared network, or none when the
@@ -69,11 +86,12 @@ val cron_log_config :
 val run_opts :
   container_name:string ->
   full_image:string ->
+  env:string list option ->
   run_payload ->
   Docker.Client.run_image_options
 (** The Docker options that start one cron run: the pinned image, the job's
-    environment, and the labels that let the run be discovered later as a Bondi
-    cron container.
+    environment [env] as {!env_for_job} answered it, and the labels that let the
+    run be discovered later as a Bondi cron container.
 
     The run logs through the [journald] driver, tagged with the job and with its
     [labels] option naming every one of those labels, so each line reaches the
@@ -203,10 +221,22 @@ val run :
     targets:Bondi_common.Alert.sink list ->
     payload:Bondi_common.Alert.payload ->
     unit) ->
+  payload_root:string ->
   string ->
   (run_response, Handler_error.t) result
 (** The whole decision, naming no transport. Takes the request body as written
     and answers the response or the failure.
+
+    The job's secret environment file is read under [payload_root], which
+    production passes as {!Bondi_common.Cron_exec_line.cron_root}, before
+    anything starts and before the name is read. A file that is missing or
+    unreadable refuses the run by {!env_for_job}: nothing is started, the answer
+    is [Orchestrator_failure] naming the job and the file's path, the message
+    goes to {!Diagnostics.to_container_log} as a foreign container's refusal
+    does, and the alert is the one a run that never started raises. This is the
+    one run a job's removal can catch half-way, a fire that opened its run file
+    just before the files went; it is refused rather than started without its
+    secrets.
 
     [deliver] is taken in the shape {!Environment.with_environment} builds once
     per process, and the net and the clock it needs are bound here rather than

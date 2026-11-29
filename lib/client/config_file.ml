@@ -387,6 +387,25 @@ let servers config =
         true))
     all
 
+(* The one test of whether a job is this box's. [declared_for_server] answers
+   names with it and [Deploy.cron_jobs_for_server] filters records with it, and the
+   second keeps the predicate rather than matching on the first's names: two
+   servers may each declare a job of the same name, and a name list would hand
+   one box the other's. *)
+let is_declared_for ~ip_address (j : cron_job) =
+  String.equal j.server.ip_address ip_address
+
+let declared_for_server ~ip_address cron_jobs =
+  match cron_jobs with
+  | None -> []
+  | Some jobs ->
+      List.filter_map
+        (fun (j : cron_job) ->
+          match is_declared_for ~ip_address j with
+          | true -> Some j.name
+          | false -> None)
+        jobs
+
 let config_file_name = "bondi.yaml"
 
 let read_file path =

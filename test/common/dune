@@ -21,7 +21,8 @@
   test_cron_schedule
   test_env_entry
   test_cron_job_name
-  test_proxyless_strategy)
+  test_proxyless_strategy
+  test_unschedule_document)
  (libraries
   alcotest
   qcheck-core

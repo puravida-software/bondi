@@ -3,13 +3,14 @@
 
     A setup plan is a flat list of actions, but it is built as an ordered
     sequence of phases: Docker, the shared network, cron's [docker] on the
-    crontab's own PATH, cron's curl, the ACME file, the orchestrator, alloy, and
-    the managed containers. The interpreter applies the list in order and stops
-    at the first action that fails, so every phase after that one is skipped —
-    and the operator is told only about the action that failed. A run that could
-    not start the alloy container reports a container name conflict and says
-    nothing about the declared containers it never reached, so a host that is
-    part-way through a setup reads as a host that failed at one small thing.
+    crontab's own PATH, cron's curl, the ACME file, the orchestrator, the
+    removal of the cron jobs the operator confirmed, alloy, and the managed
+    containers. The interpreter applies the list in order and stops at the first
+    action that fails, so every phase after that one is skipped — and the
+    operator is told only about the action that failed. A run that could not
+    start the alloy container reports a container name conflict and says nothing
+    about the declared containers it never reached, so a host that is part-way
+    through a setup reads as a host that failed at one small thing.
 
     This module turns "which action failed" into "which phases did not run". It
     performs no I/O and knows nothing about actions: the caller maps its own
@@ -52,6 +53,14 @@ type phase =
   | Cron_curl
   | Acme
   | Orchestrator
+  | Cron_removal
+      (** The removal of the cron jobs the operator confirmed. It runs inside
+          the orchestrator at the version this run converges to, so it follows
+          the orchestrator's start. A started orchestrator's readiness check
+          comes after it, so on a recreate this phase sits between two of the
+          orchestrator's actions. A failure here then lists the orchestrator
+          among the phases that did not run, because its check did not. Always
+          before alloy. *)
   | Alloy
   | Managed
 

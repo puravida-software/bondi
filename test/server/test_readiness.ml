@@ -273,8 +273,9 @@ let divergence_outcome observations =
     observations
 
 (* Both directions in one fixture, because they are not symmetric: the job the
-   section fires and the directory has lost is the one no command clears, and
-   the job whose files are there under no line is closed by a deploy. A probe
+   section fires and the directory has lost is closed by setup or by a deploy,
+   depending on whether the job is still declared, and the job whose files are
+   there under no line is closed by a deploy. A probe
    that found only the direction it was written for would pass a fixture holding
    one of them.
 
@@ -359,9 +360,9 @@ let test_a_payload_entry_the_writer_could_not_have_made_is_not_a_job () =
    reader that produces it. The crontab's own reader has this arm on the same
    file as its readable one; the payload directory's had none, and the arm it
    lacked is the dangerous one: a listing that failed reported as an empty
-   directory names every line the host fires as a job whose files are gone, a
-   fault whose own sentence says no command clears it, and sends an operator to
-   hand-edit root's crontab on the strength of a read nobody obtained.
+   directory names every line the host fires as a job whose files are gone, and
+   sends an operator to remove or redeploy jobs on the strength of a read
+   nobody obtained.
 
    The crontab side stays readable and keeps firing a job throughout, so the
    silence asserted below is the unread directory's and not a second empty

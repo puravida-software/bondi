@@ -68,6 +68,13 @@ and scan_outside ~before ~closed ~after = function
 
 let split_lines lines = scan_before [] lines
 
+let is_marker_line line =
+  match marker_of_line line with
+  | Begin
+  | End ->
+      true
+  | Neither -> false
+
 (* Trimmed rather than tested for emptiness, so a line an editor left a space or
    a carriage return on is the blank line it looks like. *)
 let is_entry_line line = not (String.equal (String.trim line) "")

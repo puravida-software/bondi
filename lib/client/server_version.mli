@@ -10,8 +10,8 @@
     -- a server that writes the exec-shaped cron line and the run file beside
     it. A box can satisfy the first and not the second, and that is the normal
     case for one release, not a corner. {!mounts_volumes} names a third and
-    highest floor, for a service that mounts volumes, which a box can miss while
-    clearing the other two.
+    higher floor, for a service that mounts volumes, which a box can miss while
+    clearing the other two, and the floors after it rise in the same way.
 
     A generated cron line runs [bondi-server run] inside the orchestrator
     container. That subcommand arrived in 0.15.0; an older image ignores its
@@ -146,7 +146,7 @@ val captures_cron_to_journald : string -> (unit, string) result
 
 val minimum_for_proxyless_service : string
 (** The oldest orchestrator release whose server deploys a service that has no
-    [traefik:] block. The highest of the floors. *)
+    [traefik:] block. *)
 
 val deploys_proxyless_service : string -> (unit, string) result
 (** [deploys_proxyless_service version] decides whether an orchestrator
@@ -157,3 +157,20 @@ val deploys_proxyless_service : string -> (unit, string) result
     arrives after the box has done work and names a field rather than a release.
     This gate is taken before anything is sent, and refuses in the same shape as
     {!writes_exec_lines}. *)
+
+val minimum_for_unschedule : string
+(** The oldest orchestrator release whose server carries
+    [bondi-server unschedule]. The highest of the floors. *)
+
+val removes_cron_jobs : string -> (unit, string) result
+(** [removes_cron_jobs version] decides whether an orchestrator at [version] can
+    take a cron job off the box: its crontab line, then its run and secrets
+    files.
+
+    An older server has no [unschedule] subcommand and refuses it as a mistyped
+    command, so the removal would fail after the operator confirmed it, naming a
+    command rather than a release. This gate is taken before the operator is
+    asked, and refuses in the same shape as {!writes_exec_lines}, except that
+    [version] is what bondi.yaml asks for rather than a reading from the box, so
+    the refusal says "bondi.yaml asks for bondi-server ..." and not that the
+    server is running it. *)

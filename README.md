@@ -87,6 +87,10 @@ Multiple targets (service and cron):
 
 Beyond your service and its cron jobs, `bondi.yaml` can declare long-running supporting containers — a broker gateway, a queue, a cache — under `managed_containers`. `bondi setup` keeps them converged: started at the tag you pinned, recreated when the declaration changes, and stopped, removed and cleaned up when you delete them from the config. Secrets are passed by file reference rather than on the command line, so they stay out of `docker inspect`. See the [Usage Guide](USAGE.md#5-managed-containers).
 
+### Removing a cron job
+
+Delete the job from `cron_jobs` and run `bondi setup` at a terminal. For each server, setup lists the jobs it fires that `bondi.yaml` no longer declares for it and asks `remove them? [y/N]`. Only `y` or `yes` removes them: each job's crontab line comes off the box first, then its run and secrets files, and a run already under way finishes. With no terminal, as in CI, setup removes nothing and names each job, and no flag overrides that. Lines outside Bondi's crontab section are never touched. A box holds one manifest's cron jobs: running `bondi setup` from a different `bondi.yaml` against a shared box offers to remove the first manifest's jobs, and the confirmation is the guard. This needs an orchestrator at 0.33.0 or later. See the [Usage Guide](USAGE.md#cron-jobs-bondiyaml-no-longer-declares).
+
 ### Alerting on cron job outcomes
 
 A cron job can classify each run's exit code into a `success`, `failure`, or `critical` severity and POST a generic alert to per-severity `https` sink URLs — a paging endpoint for `critical`, a dashboard for `failure`. Defaults are `0` → success and non-zero → failure; specific codes can be raised to `critical`. Delivery is best-effort and never changes the job's outcome. A run that never started counts as a failure, so a job is never silently skipped. See the [Usage Guide](USAGE.md#alerting-on-job-outcomes).
@@ -140,10 +144,12 @@ ssh YOUR_USER@YOUR_SERVER -- 'docker exec -i bondi-orchestrator bondi-server sta
 - `bondi-server run` - Run the one cron job described by the payload on standard input.
 - `bondi-server status [--service=NAME]` - Report what this box is running, as JSON on standard output.
 - `bondi-server check [--cron-configured]` - Report whether this box is ready to do its work.
+- `bondi-server unschedule` - Remove the cron jobs named on standard input: their crontab lines, then their files.
 
-`deploy` and `run` read their payload from standard input and never from the
-command line. Argv is readable by every process on the box, and those payloads
-carry registry credentials and the service's environment variables. `status`
+`deploy`, `run` and `unschedule` read their payload from standard input and
+never from the command line. Argv is readable by every process on the box, and
+the deploy and run payloads carry registry credentials and the service's
+environment variables. `status`
 takes a service selector and `check` takes whether the deployment configures
 cron; neither is a credential, so both are ordinary flags.
 
@@ -215,7 +221,8 @@ Use cases:
 - [ ] Add Alloy support for Grafana Cloud
 - [ ] Allow custom healthchecks in bondi.yaml for images without a built-in HEALTHCHECK
 - [ ] When the cron job finishes, call a service like healthchecks.io
-- [ ] Allow removing a service/cron job
+- [x] Allow removing a cron job
+- [ ] Allow removing a service
 - [ ] Define (and update) consistent naming for the different concepts and moving parts in Bondi
 - [ ] Allow multiple server workflows to be used
 - [ ] Keep X amount of previous Docker images

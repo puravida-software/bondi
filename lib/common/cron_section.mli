@@ -61,6 +61,17 @@ val split_lines : string list -> (split, malformation) result
     A second balanced section is not an error: its lines are part of {!split}'s
     [section], which is what lets a writer heal a doubled crontab. *)
 
+val is_marker_line : string -> bool
+(** Whether a line is a begin or an end marker, recognised as {!split_lines}
+    recognises one: after trimming.
+
+    For a writer that has to keep a crontab's lines where they are rather than
+    rebuild it from a {!split}, which holds neither the markers as written nor
+    the place of the lines between two sections. In a file {!split_lines}
+    accepted, the markers alternate begin, end, begin, end, so a walk that
+    toggles at each one is inside a section exactly where {!split_lines} says
+    the section is. *)
+
 val is_entry_line : string -> bool
 (** Whether a line inside the section is an entry.
 

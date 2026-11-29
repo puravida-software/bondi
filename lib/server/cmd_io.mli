@@ -1,19 +1,19 @@
 (** The bytes a subcommand exchanges with its caller, and the code it leaves
     behind.
 
-    Four subcommands carry the same shape: take the input the caller supplied --
-    for [deploy] and [run] the payload on standard input, for [status] and
-    [check] an argument -- hand it to the body behind the subcommand, then write
-    that body's answer on standard output and its failure on standard error and
-    report which happened through the process exit code. The shape is lifted
-    here rather than written out four times because the fourth occurrence is
-    what makes a lift correct and because the part most easily got wrong --
-    which code a failure exits with -- must have exactly one answer for all
-    four.
+    Five subcommands carry the same shape: take the input the caller supplied --
+    for [deploy], [run] and [unschedule] the payload on standard input, for
+    [status] and [check] an argument -- hand it to the body behind the
+    subcommand, then write that body's answer on standard output and its failure
+    on standard error and report which happened through the process exit code.
+    The shape is lifted here rather than written out at each because the fourth
+    occurrence was what made a lift correct and because the part most easily got
+    wrong -- which code a failure exits with -- must have exactly one answer for
+    all of them.
 
-    Three of them answer a request and so write standard output on success
-    alone: {!status_of}. [check] answers a diagnosis of the box, whose failing
-    form is the one a program acts on, so it writes its document on both arms:
+    Four of them answer a request and so write standard output on success alone:
+    {!status_of}. [check] answers a diagnosis of the box, whose failing form is
+    the one a program acts on, so it writes its document on both arms:
     {!diagnostic_of}. Both leave a failure through {!fail}, which is where the
     message, the stream it lands on and the code it returns are decided once. It
     is exported because it is that shared decision and is asserted directly as

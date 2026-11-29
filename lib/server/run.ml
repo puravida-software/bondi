@@ -26,16 +26,27 @@ let outcome_of_result : (int, string) result -> Alert.outcome = function
   | Ok exit_code -> Alert.Exited exit_code
   | Error msg -> Alert.Start_failed msg
 
-(* The crontab line carries only the non-secret environment; the rest is read
-   from the job's mode-600 file, written at deploy time. A job with no file --
-   one deployed before this existed -- runs on what the line carries, rather
-   than failing, so the change is not a flag day for already-scheduled jobs. *)
-let env_for_job ~job env_vars =
+(* The payload carries only the non-secret environment; the rest is the job's
+   mode-600 file, written at deploy time. Every deploy that schedules a job
+   writes both of its files, so a missing env file is a job whose files were
+   removed -- or one a fire caught as they went -- and starting it would start
+   it without its secrets. It is refused instead, and so is a file that would
+   not read. Neither message carries a value from the payload or the file. *)
+let env_for_job ~job ~path env_vars read =
   let plain = Option.value env_vars ~default:[] in
-  let secret = Cron_secrets.read_env_file job in
-  match Cron_secrets.merge ~plain ~secret with
-  | [] -> None
-  | entries -> Some entries
+  match read with
+  | Ok Cron_secrets.Absent ->
+      Error
+        (Printf.sprintf
+           "refusing to run cron job %s: its secret environment file %s is not \
+            there, and a job is never started without its secrets"
+           job path)
+  | Error reason ->
+      Error (Printf.sprintf "refusing to run cron job %s: %s" job reason)
+  | Ok (Cron_secrets.Present secret) -> (
+      match Cron_secrets.merge ~plain ~secret with
+      | [] -> Ok None
+      | entries -> Ok (Some entries))
 
 let networking_conf_of_network :
     string option -> Docker.Client.networking_config option = function
@@ -188,7 +199,7 @@ let cron_log_config ~job ~labels : Docker.Client.log_config =
       [ ("tag", job); ("labels", String.concat "," (List.map fst labels)) ];
   }
 
-let run_opts ~container_name ~full_image payload :
+let run_opts ~container_name ~full_image ~env payload :
     Docker.Client.run_image_options =
   let labels =
     [
@@ -203,7 +214,7 @@ let run_opts ~container_name ~full_image payload :
   let config : Docker.Client.container_config =
     {
       image = Some full_image;
-      env = env_for_job ~job:payload.job payload.env_vars;
+      env;
       cmd = None;
       entrypoint = None;
       hostname = None;
@@ -317,20 +328,34 @@ let warning_of_run ~cleanup ~started ~run_result =
    which records the raw backtrace on the diagnostics stream before answering
    [Orchestrator_failure]; catching it here would answer the same class with the
    backtrace already lost. *)
-let run ~clock ~client ~net ~deliver body =
+let run ~clock ~client ~net ~deliver ~payload_root body =
   let post_alert ~targets ~payload = deliver ~net ~clock ~targets ~payload in
   let* payload, full_image = prepare ~deliver:post_alert body in
   let job = payload.job in
   let container_name = temp_container_name job in
-  let opts = run_opts ~container_name ~full_image payload in
   (* Capture either the container's exit code or an orchestrator-start error;
      both classify into an outcome so a job that never ran still alerts. The
-     name is read before the start, so a container under it that this job did
-     not make refuses the run before anything is started. *)
+     secrets are read first, so a job whose env file is gone is refused with
+     nothing read from Docker and nothing started. The name is read next, so a
+     container under it that this job did not make refuses the run before
+     anything is started. Both refusals reach the container log, the answer and
+     the alert by the same path. *)
+  let env =
+    env_for_job ~job
+      ~path:(Cron_secrets.env_file_under ~root:payload_root job)
+      payload.env_vars
+      (Cron_secrets.read_env_file ~root:payload_root job)
+  in
   let lookup () = existing_under_name ~client ~net ~job in
   let started =
-    start_unless_foreign ~refuse:Diagnostics.to_container_log ~lookup
-      ~start:(fun () -> Docker.Client.run_image_with_opts client ~net opts)
+    match env with
+    | Error msg ->
+        Diagnostics.to_container_log msg;
+        Error msg
+    | Ok env ->
+        let opts = run_opts ~container_name ~full_image ~env payload in
+        start_unless_foreign ~refuse:Diagnostics.to_container_log ~lookup
+          ~start:(fun () -> Docker.Client.run_image_with_opts client ~net opts)
   in
   let run_result =
     let* container_id = started in

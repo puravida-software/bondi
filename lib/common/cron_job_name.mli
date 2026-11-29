@@ -64,6 +64,11 @@ val is_safe_path_name : string -> bool
     digits, [.], [_] and [-]. This is {!Managed_container.is_valid_name}'s rule,
     which the server's [Cron_secrets] also applies before it writes. *)
 
+val unsafe_path_statement : string list -> string option
+(** [unsafe_path_statement names] is {!unsafe_path_refusal}'s sentence without
+    its advice about [bondi.yaml], for a caller whose names did not come from
+    it. *)
+
 val unsafe_path_refusal : string list -> string option
 (** [unsafe_path_refusal names] is the one sentence refusing every name in
     [names] that fails {!is_safe_path_name}, quoted, or [None] when all pass. *)

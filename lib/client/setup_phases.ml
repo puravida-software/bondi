@@ -5,6 +5,7 @@ type phase =
   | Cron_curl
   | Acme
   | Orchestrator
+  | Cron_removal
   | Alloy
   | Managed
 
@@ -17,6 +18,7 @@ let name = function
   | Cron_curl -> "cron curl"
   | Acme -> "ACME file"
   | Orchestrator -> "orchestrator"
+  | Cron_removal -> "cron job removal"
   | Alloy -> "alloy"
   | Managed -> "managed containers"
 

@@ -919,6 +919,426 @@ let test_section_job_names_answers_none_for_a_path_that_is_a_directory () =
         None
         (Crontab.section_job_names ~crontab_path:path))
 
+(* The removal splice. Every expected value below is written out as the lines a
+   file holds, with the markers spelled as literals rather than taken from
+   Cron_section, so a splice that rewrote a marker or a line it did not remove
+   is a red here and not a value the test computed the same way. *)
+
+let removed names lines =
+  match Crontab.remove_from_bondi_section ~jobs:names lines with
+  | Ok answer -> answer
+  | Error refusal -> fail refusal
+
+let test_remove_drops_named_entry () =
+  let lines =
+    [
+      "0 1 * * * /usr/bin/other";
+      (* Outside the markers: a line firing the very job being removed is still
+         the operator's line, and never a candidate. *)
+      exec_line "a";
+      "# BEGIN BONDI CRON";
+      exec_line "a";
+      exec_line "b";
+      "# END BONDI CRON";
+      "";
+    ]
+  in
+  check
+    (pair (list string) (list string))
+    "a's entry goes, b's stays byte for byte, both markers stay"
+    ( [
+        "0 1 * * * /usr/bin/other";
+        exec_line "a";
+        "# BEGIN BONDI CRON";
+        exec_line "b";
+        "# END BONDI CRON";
+        "";
+      ],
+      [ "a" ] )
+    (removed [ "a" ] lines);
+  check
+    (pair (list string) (list string))
+    "removing nothing answers the input unchanged and no name" (lines, [])
+    (removed [] lines);
+  (* Both shapes are one name: a restored backup can leave a job's legacy line
+     beside its exec line, and removing one of them would leave the job firing.
+     The name is answered once, however many entries carried it. *)
+  check
+    (pair (list string) (list string))
+    "a legacy line and an exec line for the same job both go, answered once"
+    (section [ exec_line "b" ], [ "backup" ])
+    (removed [ "backup" ]
+       (section [ backup_legacy_line; exec_line "b"; exec_line "backup" ]))
+
+let test_remove_keeps_unnamed_entries () =
+  check
+    (pair (list string) (list string))
+    "the hand-written line and the blank line keep their places"
+    (section [ unresolvable_line; "  "; exec_line "b" ], [ "a" ])
+    (removed [ "a" ]
+       (section [ exec_line "a"; unresolvable_line; "  "; exec_line "b" ]))
+
+let test_remove_emptied_section_keeps_markers () =
+  check
+    (pair (list string) (list string))
+    "the markers stay with nothing between them"
+    ([ "# BEGIN BONDI CRON"; "# END BONDI CRON" ], [ "a" ])
+    (removed [ "a" ] (section [ exec_line "a" ]))
+
+let test_remove_two_sections () =
+  let lines =
+    [
+      "# kept above";
+      "# BEGIN BONDI CRON";
+      exec_line "keep";
+      "# END BONDI CRON";
+      "";
+      "  between the sections  ";
+      (* A marker an editor left a carriage return on is the second section's
+         marker, and it is written back with that carriage return. *)
+      "# BEGIN BONDI CRON\r";
+      exec_line "a";
+      exec_line "other";
+      "# END BONDI CRON";
+      "\t# kept below";
+    ]
+  in
+  check
+    (pair (list string) (list string))
+    "a goes from the second section; every other line is where it was"
+    ( [
+        "# kept above";
+        "# BEGIN BONDI CRON";
+        exec_line "keep";
+        "# END BONDI CRON";
+        "";
+        "  between the sections  ";
+        "# BEGIN BONDI CRON\r";
+        exec_line "other";
+        "# END BONDI CRON";
+        "\t# kept below";
+      ],
+      [ "a" ] )
+    (removed [ "a" ] lines);
+  check
+    (pair (list string) (list string))
+    "keep goes from the first section, with the second left whole"
+    ( [
+        "# kept above";
+        "# BEGIN BONDI CRON";
+        "# END BONDI CRON";
+        "";
+        "  between the sections  ";
+        "# BEGIN BONDI CRON\r";
+        exec_line "a";
+        exec_line "other";
+        "# END BONDI CRON";
+        "\t# kept below";
+      ],
+      [ "keep" ] )
+    (removed [ "keep" ] lines)
+
+(* The crontab-file arms. Each runs against a spool directory and a crontab this
+   test made, never the machine's own. The file and the directory are given an
+   mtime in 1970 before the call, so "unchanged" is a comparison against a value
+   the call could not have produced by accident within the same second. *)
+
+let long_ago = 1000.
+
+let with_a_spool contents body =
+  let spool_dir = Filename.temp_dir "bondi-spool" "" in
+  let crontab_path = Filename.concat spool_dir "root" in
+  Fun.protect
+    ~finally:(fun () ->
+      (try Sys.remove crontab_path with
+      | Sys_error _ -> ());
+      try Unix.rmdir spool_dir with
+      | Unix.Unix_error _ -> ())
+    (fun () ->
+      let channel = open_out_bin crontab_path in
+      Fun.protect
+        ~finally:(fun () -> close_out channel)
+        (fun () -> output_string channel contents);
+      Unix.chmod crontab_path 0o644;
+      Unix.utimes crontab_path long_ago long_ago;
+      Unix.utimes spool_dir long_ago long_ago;
+      body ~crontab_path ~spool_dir)
+
+let bytes_of path =
+  let channel = open_in_bin path in
+  Fun.protect
+    ~finally:(fun () -> close_in channel)
+    (fun () -> really_input_string channel (in_channel_length channel))
+
+let mtime_of path = (Unix.stat path).Unix.st_mtime
+let mode_of path = (Unix.stat path).Unix.st_perm
+
+let test_remove_entries_writes_nothing_on_no_match () =
+  let contents =
+    String.concat "\n"
+      [
+        "0 1 * * * /usr/bin/other";
+        "# BEGIN BONDI CRON";
+        exec_line "b";
+        "# END BONDI CRON";
+        "";
+      ]
+  in
+  with_a_spool contents (fun ~crontab_path ~spool_dir ->
+      check
+        (result (list string) string)
+        "no name matches, so no name is answered" (Ok [])
+        (Crontab.remove_entries ~crontab_path ~spool_dir [ "a" ]);
+      check string "the crontab's bytes are as they were" contents
+        (bytes_of crontab_path);
+      check (float 0.) "the crontab's mtime is as it was" long_ago
+        (mtime_of crontab_path);
+      check int "its mode is as it was" 0o644 (mode_of crontab_path);
+      check (float 0.) "the spool directory's mtime is as it was" long_ago
+        (mtime_of spool_dir));
+  (* The affirmative arm, on the same file: a name that matches rewrites it. *)
+  with_a_spool contents (fun ~crontab_path ~spool_dir ->
+      check
+        (result (list string) string)
+        "b's entry is removed and b is answered" (Ok [ "b" ])
+        (Crontab.remove_entries ~crontab_path ~spool_dir [ "b" ]);
+      check string "the crontab holds every line but b's"
+        (String.concat "\n"
+           [
+             "0 1 * * * /usr/bin/other";
+             "# BEGIN BONDI CRON";
+             "# END BONDI CRON";
+             "";
+           ])
+        (bytes_of crontab_path);
+      check int "the rewritten crontab is owner-only" 0o600
+        (mode_of crontab_path);
+      check bool "the spool directory's mtime is bumped so cron re-reads it"
+        true
+        (mtime_of spool_dir > long_ago))
+
+(* A crontab that reads and will not take the write is a refusal the caller can
+   report, never an exception out of a function whose contract is a result. The
+   spool directory is left alone: cron re-reading a file the removal did not
+   change would be a touch for nothing. *)
+let test_remove_entries_refuses_a_crontab_it_cannot_write () =
+  check bool "the suite does not run as root, or this arm proves nothing" false
+    (Int.equal (Unix.geteuid ()) 0);
+  let contents =
+    String.concat "\n"
+      [ "# BEGIN BONDI CRON"; exec_line "b"; "# END BONDI CRON"; "" ]
+  in
+  with_a_spool contents (fun ~crontab_path ~spool_dir ->
+      (* The write goes through a temporary file in the spool directory, so a
+         directory that takes no new file is what refuses it. *)
+      Unix.chmod spool_dir 0o500;
+      Fun.protect
+        ~finally:(fun () -> Unix.chmod spool_dir 0o700)
+        (fun () ->
+          match Crontab.remove_entries ~crontab_path ~spool_dir [ "b" ] with
+          | Ok names ->
+              failf "an unwritable spool answered %d removed"
+                (List.length names)
+          | Error msg ->
+              check bool "the refusal names the crontab's directory" true
+                (String_utils.contains ~needle:spool_dir msg));
+      check string "the crontab is as it was" contents (bytes_of crontab_path);
+      check (float 0.) "the spool directory's mtime is as it was" long_ago
+        (mtime_of spool_dir))
+
+(* The write replaces the file rather than truncating it in place, so cron
+   reading the spool at the same moment sees the old crontab or the new one and
+   never a half-written one. A new inode is the observable of that, and a
+   temporary file left behind is the failure of it. *)
+let test_remove_entries_replaces_the_file_atomically () =
+  let contents =
+    String.concat "\n"
+      [ "# BEGIN BONDI CRON"; exec_line "b"; "# END BONDI CRON"; "" ]
+  in
+  with_a_spool contents (fun ~crontab_path ~spool_dir ->
+      let inode_before = (Unix.stat crontab_path).Unix.st_ino in
+      check
+        (result (list string) string)
+        "b is removed" (Ok [ "b" ])
+        (Crontab.remove_entries ~crontab_path ~spool_dir [ "b" ]);
+      check bool "the crontab is a new file, not the old one truncated" true
+        (not (Int.equal inode_before (Unix.stat crontab_path).Unix.st_ino));
+      check (list string) "the spool holds the crontab and nothing else"
+        [ "root" ]
+        (Array.to_list (Sys.readdir spool_dir)))
+
+let test_remove_entries_missing_crontab_is_nothing () =
+  with_a_spool "" (fun ~crontab_path ~spool_dir ->
+      Sys.remove crontab_path;
+      Unix.utimes spool_dir long_ago long_ago;
+      check
+        (result (list string) string)
+        "no crontab holds no entry" (Ok [])
+        (Crontab.remove_entries ~crontab_path ~spool_dir [ "a" ]);
+      check bool "and none is created" false (Sys.file_exists crontab_path);
+      check (float 0.) "the spool directory's mtime is as it was" long_ago
+        (mtime_of spool_dir))
+
+let test_remove_entries_unreadable_refused () =
+  let dir = Filename.temp_dir "bondi-unreadable" "" in
+  let job_file = Filename.concat dir "job-file" in
+  let channel = open_out_bin job_file in
+  output_string channel "untouched";
+  close_out channel;
+  Fun.protect
+    ~finally:(fun () ->
+      (try Sys.remove job_file with
+      | Sys_error _ -> ());
+      try Unix.rmdir dir with
+      | Unix.Unix_error _ -> ())
+    (fun () ->
+      (* A directory at the crontab's path stats and opens and cannot be read. *)
+      let spool_dir = Filename.temp_dir "bondi-spool" "" in
+      let crontab_path = Filename.concat spool_dir "root" in
+      Unix.mkdir crontab_path 0o700;
+      Fun.protect
+        ~finally:(fun () ->
+          (try Unix.rmdir crontab_path with
+          | Unix.Unix_error _ -> ());
+          try Unix.rmdir spool_dir with
+          | Unix.Unix_error _ -> ())
+        (fun () ->
+          match Crontab.remove_entries ~crontab_path ~spool_dir [ "a" ] with
+          | Ok names ->
+              failf "an unreadable crontab answered %d removed"
+                (List.length names)
+          | Error msg ->
+              check bool "the refusal names the crontab's path" true
+                (String_utils.contains ~needle:crontab_path msg);
+              check string "no job file was touched" "untouched"
+                (bytes_of job_file)))
+
+let test_remove_unbalanced_refused () =
+  let refusal_of_removal lines =
+    match Crontab.remove_from_bondi_section ~jobs:[ "backup" ] lines with
+    | Ok (kept, _) ->
+        failf "the malformed crontab was spliced into %d lines"
+          (List.length kept)
+    | Error refusal -> refusal
+  in
+  let refusal = refusal_of_removal begin_without_end in
+  check string "refused with the message the merge gives"
+    begin_without_end_refusal refusal;
+  check string "the merge gives that same message" begin_without_end_refusal
+    (refusal_of_merge begin_without_end);
+  List.iter
+    (fun needle ->
+      check bool
+        (Printf.sprintf "the refusal holds no %S" needle)
+        false
+        (String_utils.contains ~needle refusal))
+    [ distinctive_env_value; "curl"; "ghcr.io"; "backup"; "0 * * * *" ];
+  let contents = String.concat "\n" begin_without_end ^ "\n" in
+  with_a_spool contents (fun ~crontab_path ~spool_dir ->
+      check
+        (result (list string) string)
+        "the file is refused with the same message"
+        (Error begin_without_end_refusal)
+        (Crontab.remove_entries ~crontab_path ~spool_dir [ "backup" ]);
+      check string "and left as it was" contents (bytes_of crontab_path));
+  (* The affirmative arm, on the same line: closed by an end marker, the entry
+     the refusal stood over is removed. *)
+  check
+    (pair (list string) (list string))
+    "the same line inside balanced markers is removed"
+    ([ "# BEGIN BONDI CRON"; "# END BONDI CRON" ], [ "backup" ])
+    (removed [ "backup" ] (begin_without_end @ [ "# END BONDI CRON" ]))
+
+module Gen = QCheck2.Gen
+
+(* A line outside the section. Lowercase letters only, so no drawn line can be a
+   marker; the whitespace a reader might trim -- spaces, tabs, a carriage
+   return -- is drawn often, and the blank line, the whitespace-only line and a
+   line firing the very job removed are drawn on their own, so none is left to
+   chance. *)
+let outside_line =
+  let byte =
+    Gen.oneof_weighted
+      [
+        (2, Gen.oneof_list [ ' '; '\t'; '\r'; '#'; '*' ]);
+        (5, Gen.map Char.chr (Gen.int_range (Char.code 'a') (Char.code 'z')));
+        (1, Gen.map Char.chr (Gen.int_range (Char.code '0') (Char.code '9')));
+      ]
+  in
+  Gen.oneof_weighted
+    [
+      (1, Gen.return "");
+      (1, Gen.oneof_list [ " "; "\t"; "\r"; " \t \r" ]);
+      (1, Gen.return (exec_line "a"));
+      (6, Gen.string_size ~gen:byte (Gen.int_range 1 40));
+    ]
+
+let begin_marker_as_written =
+  Gen.oneof_list
+    [ "# BEGIN BONDI CRON"; "# BEGIN BONDI CRON\r"; "  # BEGIN BONDI CRON " ]
+
+let end_marker_as_written =
+  Gen.oneof_list
+    [ "# END BONDI CRON"; "# END BONDI CRON\r"; "\t# END BONDI CRON" ]
+
+let kept_entry =
+  Gen.oneof_list [ exec_line "keep"; unresolvable_line; ""; "  " ]
+
+type spool_case = {
+  before : string list;
+  begin_marker : string;
+  kept_above : string list;
+  kept_below : string list;
+  end_marker : string;
+  after : string list;
+  final_newline : bool;
+}
+
+let spool_case =
+  let open Gen in
+  let lines = list_size (int_range 0 6) in
+  let* before = lines outside_line in
+  let* begin_marker = begin_marker_as_written in
+  let* kept_above = list_size (int_range 0 2) kept_entry in
+  let* kept_below = list_size (int_range 0 2) kept_entry in
+  let* end_marker = end_marker_as_written in
+  let* after = lines outside_line in
+  let* final_newline = bool in
+  return
+    {
+      before;
+      begin_marker;
+      kept_above;
+      kept_below;
+      end_marker;
+      after;
+      final_newline;
+    }
+
+(* The file a case writes, with or without a's entry between the markers. Both
+   the input and the expected output are rendered from the case's parts by this
+   function, never by the code under test. *)
+let file_of_case ~with_a case =
+  let a = if with_a then [ exec_line "a" ] else [] in
+  String.concat "\n"
+    (case.before @ [ case.begin_marker ] @ case.kept_above @ a @ case.kept_below
+   @ [ case.end_marker ] @ case.after)
+  ^ if case.final_newline then "\n" else ""
+
+let test_remove_outside_lines_byte_identical =
+  QCheck_alcotest.to_alcotest ~speed_level:`Quick
+    (QCheck2.Test.make ~count:300
+       ~name:"every byte but the removed entry's comes back as it was read"
+       ~print:(fun case -> Printf.sprintf "%S" (file_of_case ~with_a:true case))
+       spool_case
+       (fun case ->
+         with_a_spool (file_of_case ~with_a:true case)
+           (fun ~crontab_path ~spool_dir ->
+             Crontab.remove_entries ~crontab_path ~spool_dir [ "a" ]
+             = Ok [ "a" ]
+             && String.equal (bytes_of crontab_path)
+                  (file_of_case ~with_a:false case))))
+
 let () =
   run "Crontab"
     [
@@ -1020,6 +1440,33 @@ let () =
             test_a_well_formed_section_is_unaffected;
           test_case "a marker carrying whitespace is still the section" `Quick
             test_a_marker_carrying_whitespace_is_still_the_section;
+        ] );
+      ( "remove_from_bondi_section",
+        [
+          test_case "drops the named entry and keeps the rest" `Quick
+            test_remove_drops_named_entry;
+          test_case "keeps entries no reader can name, in place" `Quick
+            test_remove_keeps_unnamed_entries;
+          test_case "an emptied section keeps its markers" `Quick
+            test_remove_emptied_section_keeps_markers;
+          test_case "removes from whichever of two sections holds the entry"
+            `Quick test_remove_two_sections;
+          test_case "unbalanced markers are refused and nothing is written"
+            `Quick test_remove_unbalanced_refused;
+        ] );
+      ( "remove_entries",
+        [
+          test_case "writes nothing when no entry matches" `Quick
+            test_remove_entries_writes_nothing_on_no_match;
+          test_case "refuses a crontab it cannot write" `Quick
+            test_remove_entries_refuses_a_crontab_it_cannot_write;
+          Alcotest.test_case "replaces the file atomically" `Quick
+            test_remove_entries_replaces_the_file_atomically;
+          Alcotest.test_case "missing crontab is nothing" `Quick
+            test_remove_entries_missing_crontab_is_nothing;
+          Alcotest.test_case "unreadable crontab refused" `Quick
+            test_remove_entries_unreadable_refused;
+          test_remove_outside_lines_byte_identical;
         ] );
       ( "parse_listed_jobs",
         [

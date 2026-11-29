@@ -135,7 +135,9 @@ the source's row is produced, not how the kernel words a refusal.
 
 A run that converged every phase ends on the table, with a row for each declared
 component and one for the container the host holds that nothing declares. The
-lines the run printed on its way there are unchanged.
+lines the run printed on its way there are unchanged: the section's only entry
+is a line an older bondi wrote for a job bondi.yaml still declares, which the
+reader names, so there is nothing to remove and nothing to say about it.
 
   $ bondi-client setup > out.log 2>&1
   $ sed 's/not reachable: .*/not reachable: <detail>/' out.log

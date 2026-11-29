@@ -238,7 +238,7 @@ val upsert : Strategy.Simple.cron_job list option -> (unit, string) result
     legacy line's whitespace and the order of the fields in its payload. [None]
     or an empty list removes the section entirely — every section, on a crontab
     that somehow holds more than one. On success the crontab file has been
-    rewritten with owner-only permissions and the spool directory's mtime bumped
+    replaced with owner-only permissions and the spool directory's mtime bumped
     so cron picks the change up.
 
     A crontab whose markers do not balance is refused with
@@ -246,3 +246,62 @@ val upsert : Strategy.Simple.cron_job list option -> (unit, string) result
     Bondi's is exactly what such a file does not say, and a rewrite that guessed
     would leave a job's old line outside the markers and its new one inside,
     both firing. *)
+
+val remove_from_bondi_section :
+  jobs:string list -> string list -> (string list * string list, string) result
+(** Pure: [remove_from_bondi_section ~jobs lines] drops every entry inside a
+    Bondi section that names one of [jobs], and answers the lines left and the
+    names whose entry was dropped, each once, in the order the file held them.
+
+    The splice is byte for byte: the answer is [lines] with the dropped entries
+    taken out and nothing else changed. Lines outside every section — blank
+    ones, ones carrying whitespace, and the empty last element a final newline
+    splits into — are returned exactly as given, and so are both markers, the
+    lines between two balanced sections, blank lines inside a section, and an
+    entry no reader can name. A line outside the markers is never a candidate,
+    whatever it fires. A section emptied by the removal keeps its markers, so a
+    box with no jobs left still carries a section that says Bondi wrote here.
+
+    An entry is named the way {!merge_bondi_section} names it, across both
+    shapes, so a legacy line and an exec line for the same job are both dropped.
+    Unlike that merge, this neither trims the lines outside nor collapses a
+    second section into the first: those rewrites belong to a deploy, and a
+    removal that changed a line it did not remove would be rewriting what an
+    operator wrote.
+
+    A crontab whose markers do not balance is refused with
+    {!merge_bondi_section}'s message, which names the malformation and no line.
+*)
+
+val remove_entries :
+  crontab_path:string ->
+  spool_dir:string ->
+  string list ->
+  (string list, string) result
+(** Remove these jobs' entries from the Bondi section of the crontab at
+    [crontab_path], and answer the names whose entry was removed, as
+    {!remove_from_bondi_section} does.
+
+    Only a removal writes. When no entry matched, the file is not opened for
+    writing and [spool_dir] is not touched, so the crontab's bytes and mtime and
+    the directory's mtime are as they were. A crontab that is not there holds no
+    entry and answers [Ok []]. When an entry was removed, the file is rewritten
+    with every other byte it was read with, including whether it ended in a
+    newline, set to owner-only permissions, and [spool_dir]'s mtime is bumped so
+    cron reads the change at its next wake-up.
+
+    Both paths are parameters rather than {!crontab_path} and
+    {!crontab_spool_dir} so that every arm is reachable on files a test made.
+
+    A crontab that is there and cannot be read is refused rather than answered
+    as holding nothing, and so is one whose markers do not balance; neither is
+    written.
+
+    The file is replaced, not truncated: the new contents are written to a
+    mode-600 temporary file in [spool_dir] and renamed over the crontab, so cron
+    never reads a half-written file, and [spool_dir] must be the crontab's own
+    directory. The read-modify-write holds an advisory lock that {!upsert} takes
+    too, so a removal and a deploy cannot overwrite each other.
+
+    The one failure after the write is the touch of [spool_dir]: it answers an
+    [Error] although the lines are gone from the crontab. *)

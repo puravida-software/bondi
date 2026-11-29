@@ -37,21 +37,23 @@ val eval : unit -> int
     interrupt. A caller of {!eval_argv} supplying its own idle gets no such
     disposition and is not meant to.
 
-    The subcommands are [deploy], [run], [status] and [check], and there is no
-    [serve] among them. [deploy], [run] and [status] each write the answer of a
-    transport-free body living in a module of its own, encoded by that module's
-    own encoder, so no decision of theirs is taken here. [check] writes the
-    observations it took, encoded by [Readiness.observations_to_yojson], and
-    writes them whether or not the box was ready: the failing document is the
-    one that names every probe that failed, and is the one a caller acts on, so
-    withholding it would leave that report reachable from nothing. The reasons
-    go to standard error beside it, where the operator reads them. All four exit
-    with {!Handler_error.exit_code} applied to the class the body returned --
-    one table, so no failure path exits 0 and no second mapping exists to
-    disagree with the first. [deploy] and [run] read their payload from standard
-    input and never from the command line, because a payload carries registry
-    credentials and environment variables and argv is readable by every process
-    on the box; [status] takes a service selector and [check] takes whether the
+    The subcommands are [deploy], [run], [status], [check] and [unschedule], and
+    there is no [serve] among them. [deploy], [run], [status] and [unschedule]
+    each write the answer of a transport-free body living in a module of its
+    own, encoded by that module's own encoder, so no decision of theirs is taken
+    here. [check] writes the observations it took, encoded by
+    [Readiness.observations_to_yojson], and writes them whether or not the box
+    was ready: the failing document is the one that names every probe that
+    failed, and is the one a caller acts on, so withholding it would leave that
+    report reachable from nothing. The reasons go to standard error beside it,
+    where the operator reads them. All five exit with {!Handler_error.exit_code}
+    applied to the class the body returned -- one table, so no failure path
+    exits 0 and no second mapping exists to disagree with the first. [deploy]
+    and [run] read their payload from standard input and never from the command
+    line, because a payload carries registry credentials and environment
+    variables and argv is readable by every process on the box; [unschedule]
+    reads the job names it removes there too, as a payload rather than as
+    arguments; [status] takes a service selector and [check] takes whether the
     deployment configures cron, neither of which is a credential.
 
     The code is returned rather than exited with, because the process must exit
@@ -104,9 +106,9 @@ val eval_argv :
     It is set at this one point rather than left to [Eio_main.run] -- which sets
     the same disposition and never restores it, in both eio 1.3 backends, read
     on 2026-09-11 -- because that covers only a path that reaches an
-    environment. [check] builds none, the idle builds none, [deploy]'s
-    undecodable-payload arm answers before one is built, and cmdliner writes
-    [--help], [--version] and its own usage errors before any term runs.
+    environment. [check] and [unschedule] build none, the idle builds none,
+    [deploy]'s undecodable-payload arm answers before one is built, and cmdliner
+    writes [--help], [--version] and its own usage errors before any term runs.
 
     Ignoring the signal is what makes a vanished reader classifiable; it is not
     what makes a write harmless, and the distinction is the contract. A write

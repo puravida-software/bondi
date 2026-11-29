@@ -72,6 +72,9 @@ let test_an_unknown_subcommand_does_not_evaluate_idle () =
    at a temporary file would send every later Alcotest line there. *)
 let read_file path = In_channel.with_open_bin path In_channel.input_all
 
+(* The runtime's [IO_BUFFER_SIZE], the most an OCaml channel buffers. *)
+let channel_buffer_size = 65536
+
 let with_streams ~stdin_contents f =
   let in_path = Filename.temp_file "bondi_cli_stdin" ".json" in
   Out_channel.with_open_bin in_path (fun oc ->
@@ -87,6 +90,16 @@ let with_streams ~stdin_contents f =
   flush stdout;
   flush stderr;
   Unix.dup2 in_fd Unix.stdin;
+  (* The [stdin] channel keeps the offset its last read reached, and
+     [In_channel.input_all] seeks the descriptor back to it before reading, so
+     a second case in this process would start reading its own file at the end
+     of the first case's body. A seek inside the window the channel still
+     buffers only moves within that buffer -- it would hand back the first
+     case's bytes -- so the first seek lands past any such window (a channel
+     buffers at most [channel_buffer_size]), which discards it, and the second goes to the
+     start of this case's file. *)
+  seek_in stdin (pos_in stdin + channel_buffer_size + 1);
+  seek_in stdin 0;
   Unix.dup2 out_fd Unix.stdout;
   Unix.dup2 err_fd Unix.stderr;
   let restore () =
@@ -159,6 +172,40 @@ let test_a_payload_in_argv_is_not_read_as_a_payload () =
   check bool "a payload offered in argv does not exit zero" true (code <> 0);
   check bool "the argv payload never reached the decoder" false
     (String_utils.contains ~needle:"invalid deploy payload" written_err)
+
+(* [unschedule] runs against this container's own crontab and cron root, so
+   every body here is one the subcommand refuses before it reads or writes
+   anything: a body that decoded to safe names would edit whichever box ran the
+   suite. The three bodies are refused at three different steps -- not JSON, the
+   wrong shape, a name that could escape the cron root -- and each leaves its
+   own sentence, which is what makes this an assertion that the bytes on stdin
+   reached the body rather than that the subcommand refuses any input. The
+   empty standard output is the document [Cmd_io] writes for a refusal. *)
+let test_unschedule_reads_stdin_answers_json () =
+  List.iter
+    (fun (body, sentence) ->
+      let code, written_out, written_err =
+        run_cli ~stdin_contents:body [| "bondi-server"; "unschedule" |]
+      in
+      check int
+        (Printf.sprintf "%S is wrong as written and exits 2" body)
+        2 code;
+      check string
+        (Printf.sprintf "%S writes nothing to stdout" body)
+        "" written_out;
+      check bool
+        (Printf.sprintf "%S was refused with %S: %s" body sentence written_err)
+        true
+        (String_utils.contains ~needle:sentence written_err);
+      check bool
+        (Printf.sprintf "%S's refusal ends its line" body)
+        true
+        (String.ends_with ~suffix:"\n" written_err))
+    [
+      ("not json at all", "invalid JSON");
+      ({|{"jobs": 5}|}, "invalid unschedule request");
+      ({|{"jobs": ["../escape"]}|}, "safe to place in a file path");
+    ]
 
 let passing probe = { Readiness.probe; outcome = Ok () }
 let failing probe reason = { Readiness.probe; outcome = Error reason }
@@ -465,7 +512,27 @@ let test_help_documents_the_codes_a_failure_leaves_behind () =
                ~needle:(Printf.sprintf "%d %s" exit_code doc)
                rendered))
         Handler_error.exit_documentation)
-    [ []; [ "deploy" ]; [ "run" ]; [ "status" ]; [ "check" ] ]
+    [ []; [ "deploy" ]; [ "run" ]; [ "status" ]; [ "check" ]; [ "unschedule" ] ]
+
+(* The group's own page is where an operator learns which subcommands exist, and
+   the client reaches [unschedule] by name. Only the names are asserted, never
+   the layout cmdliner renders them in, which changes with its version. The four
+   older names are the arm that proves the page lists subcommands at all, so the
+   new name's presence is not satisfied by some other part of the page. *)
+let test_unschedule_subcommand_listed () =
+  let idle () = fail "asking for help must not evaluate the idle term" in
+  let code, written_out, _ =
+    with_streams ~stdin_contents:"" (fun () ->
+        evaluate ~idle [| "bondi-server"; "--help=plain" |])
+  in
+  check int "bondi-server --help exits zero" 0 code;
+  List.iter
+    (fun name ->
+      check bool
+        (Printf.sprintf "the group's page names %s" name)
+        true
+        (String_utils.contains ~needle:name written_out))
+    [ "deploy"; "run"; "status"; "check"; "unschedule" ]
 
 (* The version an operator asks for is the one the image was built with, and the
    image publishes it as [VERSION] in the runtime stage. Setting it here is what
@@ -693,6 +760,8 @@ let () =
             test_help_documents_the_codes_a_failure_leaves_behind;
           test_case "the group reports the version the image baked" `Quick
             test_the_group_reports_the_version_the_image_baked;
+          test_case "unschedule is listed among the subcommands" `Quick
+            test_unschedule_subcommand_listed;
         ] );
       ( "the production binding",
         [
@@ -705,6 +774,8 @@ let () =
             test_deploy_reads_its_payload_from_stdin;
           test_case "a payload in argv is not read as a payload" `Quick
             test_a_payload_in_argv_is_not_read_as_a_payload;
+          test_case "unschedule reads stdin and answers as Cmd_io writes" `Quick
+            test_unschedule_reads_stdin_answers_json;
           test_case "check takes whether cron is configured as an argument"
             `Quick test_check_takes_whether_cron_is_configured_as_an_argument;
           test_case "check reports every failing probe and exits three" `Quick

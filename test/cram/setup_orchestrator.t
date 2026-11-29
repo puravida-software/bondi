@@ -585,10 +585,15 @@ report taken after the whole run, which is the state the operator is left with.
 A run that repaired the job between them would print the first and not the
 second, and that difference is the only thing that could tell them apart.
 
+The job is named a third time, ahead of both: `bondi.yaml` declares no cron job,
+so the section's job is one setup would remove, and the version it converges to
+is too old to remove it.
+
   $ grep 'cron job nightly-report' out.log | sed 's/^ *//' | sort -u
   cron job nightly-report on server 127.0.0.1 has neither its run file nor its secret environment file on the box, so it fails at its next fire until it is deployed again
+  nothing was removed from server 127.0.0.1, where bondi.yaml no longer declares cron job nightly-report: bondi.yaml asks for bondi-server 0.15.0, but setup removes the cron jobs bondi.yaml no longer declares by running 'bondi-server unschedule' inside the orchestrator, which requires 0.33.0 or later. An older server has no such subcommand and refuses it, so the jobs would stay on the box and keep firing. Set bondi_server.version in bondi.yaml to 0.33.0 or later, run bondi setup, then confirm the removal it lists.
   $ grep -c 'cron job nightly-report' out.log
-  2
+  3
 
 The line above is worth nothing on its own: it is the only assertion in this
 block that a degraded read silences, and it is silenced by absence. A crontab

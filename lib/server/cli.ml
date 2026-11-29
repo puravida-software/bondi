@@ -149,7 +149,9 @@ let deploy_action () =
    encoded by the run's own encoder and alerted on like any other, and not as an
    exit code chosen after the encoder was skipped. *)
 let run_result ~clock ~client ~net ~deliver body =
-  classified_result (fun () -> Run.run ~clock ~client ~net ~deliver body)
+  classified_result (fun () ->
+      Run.run ~clock ~client ~net ~deliver
+        ~payload_root:Bondi_common.Cron_exec_line.cron_root body)
 
 (* The body is passed as written, because that is what [Run.run] takes: it
    decodes for itself so that a body which names a job can alert about its own
@@ -172,16 +174,31 @@ let status_action service_name =
             (Status.report ~client ~net ~clock ~service_name)
             ~encode:Status.comprehensive_status_to_yojson))
 
+(* The body takes the paths this container's crontab and cron payloads live at,
+   each the constant the module that owns it exports. No environment is built:
+   removing a job is files on this box and nothing on the network or the Docker
+   socket, so there is no client, clock or TLS handler for it to need. The body
+   decodes for itself and checks every name before its first read, so a body
+   that is wrong as written is refused here before either path is touched. *)
+let unschedule_action () =
+  classified_status (fun () ->
+      Cmd_io.status_of
+        (Unschedule.unschedule ~crontab_path:Crontab.crontab_path
+           ~spool_dir:Crontab.crontab_spool_dir
+           ~payload_root:Bondi_common.Cron_exec_line.cron_root
+           (Cmd_io.read_stdin ()))
+        ~encode:Bondi_common.Unschedule_document.answer_to_yojson)
+
 (* Whether the crontab spool is expected to be writable is a property of the
    deployment the caller built this container from, not something the container
    can soundly infer from its own filesystem, so it arrives as an argument.
 
    The document is written whichever way the verdict went, which is what
-   [Cmd_io.diagnostic_of] is for: the three request-answering subcommands write
+   [Cmd_io.diagnostic_of] is for: the four request-answering subcommands write
    stdout on success alone, but the outcome a caller of [check] acts on is the
    failing one, and a script that could only ever read the passing document
    could read nothing it needed. The reasons still go to stderr for the operator
-   and the code still comes from [Handler_error], the one table all five ask.
+   and the code still comes from [Handler_error], the one table every term asks.
    The gather is a parameter for the reason [readiness.mli] gives: bound to this
    container's paths it reads this container, and bound to a test's paths it
    reads what the test made. *)
@@ -209,6 +226,15 @@ let run_cmd =
       ~doc:"Run the one cron job described by the payload on standard input."
   in
   Cmdliner.Cmd.v info Cmdliner.Term.(const run_action $ const ())
+
+let unschedule_cmd =
+  let info =
+    Cmdliner.Cmd.info "unschedule" ~exits
+      ~doc:
+        "Remove the cron jobs named on standard input: their crontab lines, \
+         then their files."
+  in
+  Cmdliner.Cmd.v info Cmdliner.Term.(const unschedule_action $ const ())
 
 let service_arg =
   let doc =
@@ -245,7 +271,7 @@ let group ~idle ~observe =
       ~doc:"The Bondi orchestrator."
   in
   Cmdliner.Cmd.group info ~default:(idle_term ~idle)
-    [ deploy_cmd; run_cmd; status_cmd; check_cmd ~observe ]
+    [ deploy_cmd; run_cmd; status_cmd; check_cmd ~observe; unschedule_cmd ]
 
 (* The signal disposition every subcommand path runs under, set here because
    here is the single point all of them pass through.
@@ -271,8 +297,8 @@ let group ~idle ~observe =
    restores it -- eio 1.3 does it in both backends, at
    [_opam/lib/eio_posix/eio_posix.ml] line 23 and
    [_opam/lib/eio_linux/eio_linux.ml] line 556, read on 2026-09-11 -- because
-   that covers only a path that reaches an environment. [check] builds none; the
-   idle builds none; [deploy]'s undecodable-payload arm answers before one is
+   that covers only a path that reaches an environment. [check] and
+   [unschedule] build none; the idle builds none; [deploy]'s undecodable-payload arm answers before one is
    built; and cmdliner writes [--help], [--version] and its own usage errors
    before any term is evaluated at all.
 

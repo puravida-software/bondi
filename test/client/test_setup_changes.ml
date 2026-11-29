@@ -109,6 +109,18 @@ let test_nothing_changed () =
     "setup changed nothing on server 203.0.113.10"
     (Setup_changes.closing_line ~server [])
 
+(* A confirmed removal is a change, said by the job's name. The empty list is the
+   affirmative arm's opposite on the same server: a run that removed nothing
+   still says it changed nothing, so the item is the removal's and not a
+   rendering every line now carries. *)
+let test_cron_job_removed_item () =
+  check string "a removed job is a change"
+    "setup changed on server 1.2.3.4: cron job old removed"
+    (Setup_changes.closing_line ~server:"1.2.3.4"
+       [ Setup_changes.Cron_job_removed "old" ]);
+  check string "no removal, no change" "setup changed nothing on server 1.2.3.4"
+    (Setup_changes.closing_line ~server:"1.2.3.4" [])
+
 let test_order_is_the_run_order () =
   check string "items in the order given, not sorted"
     "setup changed on server 203.0.113.10: gateway removed, Docker installed, \
@@ -239,6 +251,47 @@ let test_settled_stops () =
          Setup_changes.Managed_removed "gateway";
        ])
 
+(* Nothing recreates a cron job, so its removal is never folded into a later
+   change. A managed container may share the job's name; recreating it is not
+   the job coming back. *)
+let test_settled_keeps_cron_removal () =
+  check (list change) "a removed job is kept"
+    [ Setup_changes.Cron_job_removed "old" ]
+    (Setup_changes.settled [ Setup_changes.Cron_job_removed "old" ]);
+  check (list change) "a same-named container's recreation does not settle it"
+    [
+      Setup_changes.Cron_job_removed "old";
+      Setup_changes.Managed_recreated "old";
+    ]
+    (Setup_changes.settled
+       [
+         Setup_changes.Cron_job_removed "old";
+         Setup_changes.Managed_recreated "old";
+       ])
+
+(* What the box did for a job is said as it happened: a line and files, the
+   line alone, or files whose line was already gone. *)
+let test_cron_job_partial_removals () =
+  check string "the line went, no files were there"
+    "setup changed on server 1.2.3.4: cron job old: crontab line removed, no \
+     files were found"
+    (Setup_changes.closing_line ~server:"1.2.3.4"
+       [ Setup_changes.Cron_job_line_removed "old" ]);
+  check string "files went, the line was already gone"
+    "setup changed on server 1.2.3.4: cron job old: files removed"
+    (Setup_changes.closing_line ~server:"1.2.3.4"
+       [ Setup_changes.Cron_job_files_removed "old" ]);
+  check (list change) "neither is folded into a later change"
+    [
+      Setup_changes.Cron_job_line_removed "old";
+      Setup_changes.Cron_job_files_removed "old";
+    ]
+    (Setup_changes.settled
+       [
+         Setup_changes.Cron_job_line_removed "old";
+         Setup_changes.Cron_job_files_removed "old";
+       ])
+
 let () =
   run "Setup_changes"
     [
@@ -249,6 +302,10 @@ let () =
           test_case "a hostile running version is flattened" `Quick
             test_hostile_running_version;
           test_case "nothing changed" `Quick test_nothing_changed;
+          test_case "a removed cron job is a change" `Quick
+            test_cron_job_removed_item;
+          test_case "a partial removal says what the box did" `Quick
+            test_cron_job_partial_removals;
           test_case "items keep the run's order" `Quick
             test_order_is_the_run_order;
         ] );
@@ -262,5 +319,7 @@ let () =
             test_settled;
           test_case "a stop is settled by what completes it" `Quick
             test_settled_stops;
+          test_case "a removed cron job is never settled away" `Quick
+            test_settled_keeps_cron_removal;
         ] );
     ]

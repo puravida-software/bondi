@@ -7,10 +7,23 @@ module Status_cmd = Bondi_client.Cmd.Status
 module Setup_phases = Bondi_client.Setup_phases
 module Crontab_listing = Bondi_client.Crontab_listing
 module Deprecations = Bondi_client.Deprecations
+module Cron_removal = Bondi_client.Cron_removal
+module Confirmation = Bondi_client.Confirmation
+module Cron_payload = Bondi_client.Cron_payload
+
+(* A section naming no job the manifest leaves out, which is the verdict that
+   plans no removal, and is never asked about, so the plan is given no answer.
+   The cases written before setup could remove a job are about the rest of the
+   plan and pass it; the cases about removal pass their own. *)
+let nothing_undeclared = Cron_removal.Nothing_to_remove { unnamed = [] }
 
 (* Production always passes the declared specs; the existing tests predate them
    and are about the non-managed parts of the plan. *)
-let plan ?(specs = []) config context = Setup.plan config ~specs context
+let plan ?(specs = []) config context =
+  Setup.plan config ~specs ~verdict:nothing_undeclared ~answer:None context
+
+let plan_for_config config context =
+  Setup.plan_for_config config ~verdict:nothing_undeclared ~answer:None context
 
 let action_string = function
   | Setup.EnsureDocker -> "EnsureDocker"
@@ -27,7 +40,10 @@ let action_string = function
   | Setup.StopOrchestrator -> "StopOrchestrator"
   | Setup.RemoveOrchestrator -> "RemoveOrchestrator"
   | Setup.RunServer _ -> "RunServer"
-  | Setup.AwaitOrchestratorReady -> "AwaitOrchestratorReady"
+  | Setup.AwaitOrchestratorRunning -> "AwaitOrchestratorRunning"
+  | Setup.CheckOrchestratorReady -> "CheckOrchestratorReady"
+  | Setup.UnscheduleCronJobs { jobs } ->
+      "UnscheduleCronJobs " ^ String.concat "," jobs
   | Setup.EnsureJournalStorage -> "EnsureJournalStorage"
   | Setup.EnsureAlloyState -> "EnsureAlloyState"
   | Setup.RequireAlloyCurl -> "RequireAlloyCurl"
@@ -74,7 +90,9 @@ let is_ensure_network = function
   | Setup.StopOrchestrator
   | Setup.RemoveOrchestrator
   | Setup.RunServer _
-  | Setup.AwaitOrchestratorReady
+  | Setup.AwaitOrchestratorRunning
+  | Setup.CheckOrchestratorReady
+  | Setup.UnscheduleCronJobs _
   | Setup.EnsureJournalStorage
   | Setup.EnsureAlloyState
   | Setup.RequireAlloyCurl
@@ -115,7 +133,9 @@ let joins_network = function
   | Setup.PullOrchestrator
   | Setup.StopOrchestrator
   | Setup.RemoveOrchestrator
-  | Setup.AwaitOrchestratorReady
+  | Setup.AwaitOrchestratorRunning
+  | Setup.CheckOrchestratorReady
+  | Setup.UnscheduleCronJobs _
   | Setup.EnsureJournalStorage
   | Setup.EnsureAlloyState
   | Setup.RequireAlloyCurl
@@ -154,7 +174,9 @@ let is_managed = function
   | Setup.StopOrchestrator
   | Setup.RemoveOrchestrator
   | Setup.RunServer _
-  | Setup.AwaitOrchestratorReady
+  | Setup.AwaitOrchestratorRunning
+  | Setup.CheckOrchestratorReady
+  | Setup.UnscheduleCronJobs _
   | Setup.EnsureJournalStorage
   | Setup.EnsureAlloyState
   | Setup.RequireAlloyCurl
@@ -241,6 +263,9 @@ let ctx ?(alloy_state = Setup.Alloy_absent)
     Setup.alloy_state;
     Setup.managed;
     Setup.crontab;
+    (* No plan reads the payload listing: what setup removes reaches the plan
+       as the verdict it was read into, which each case passes on its own. *)
+    Setup.payloads = Cron_payload.Root_absent;
   }
 
 (* One distinctive transport failure, shared by every probe fixture in this
@@ -628,7 +653,7 @@ let test_plan_for_config_aborts_on_undetermined_docker () =
     ctx ~orchestrator:Setup.Orchestrator_absent ~docker_probe:docker_unreachable
       ()
   in
-  match Setup.plan_for_config config context with
+  match plan_for_config config context with
   | Ok actions ->
       fail
         ("expected an undetermined Docker probe to be rejected, planned: "
@@ -645,7 +670,7 @@ let test_plan_for_config_abort_names_the_transport_error () =
     ctx ~orchestrator:Setup.Orchestrator_absent ~docker_probe:docker_unreachable
       ()
   in
-  match Setup.plan_for_config config context with
+  match plan_for_config config context with
   | Ok _ -> fail "expected an undetermined Docker probe to be rejected"
   | Error message ->
       check bool "carries the probe's own text"
@@ -662,7 +687,7 @@ let test_plan_for_config_still_installs_when_docker_is_absent () =
   let context =
     ctx ~orchestrator:Setup.Orchestrator_absent ~docker_probe:docker_missing ()
   in
-  match Setup.plan_for_config config context with
+  match plan_for_config config context with
   | Error message -> fail message
   | Ok actions ->
       check bool "EnsureDocker planned for an absent Docker"
@@ -947,13 +972,15 @@ let contains ~needle haystack =
   Bondi_common.String_utils.contains ~needle haystack
 
 (* The commands the orchestrator phase actually sends, built the way the
-   interpreter builds them: the production list of readings, mapped through the
+   interpreter builds them: the production lists of readings, mapped through the
    production command for each. A list spelled here instead would assert the
-   order of a fixture rather than the order the box is asked in. *)
+   order of a fixture rather than the order the box is asked in. The wait's
+   list comes first because the plan puts [AwaitOrchestratorRunning] ahead of
+   [CheckOrchestratorReady], which the plan tests below assert. *)
 let reading_commands ~cron_configured =
   List.map
     (Setup.orchestrator_reading_command ~cron_configured)
-    Setup.orchestrator_readings
+    (Setup.orchestrator_running_readings @ Setup.orchestrator_ready_readings)
 
 (* Waiting and reading are one ordered pair, and both halves of the order
    matter. A reading taken before the container is running answers for a
@@ -1109,7 +1136,7 @@ let test_an_image_below_the_command_surface_floor_is_refused () =
   let context =
     ctx ~orchestrator:Setup.Orchestrator_absent ~docker_probe:docker_present ()
   in
-  match Setup.plan_for_config config context with
+  match plan_for_config config context with
   | Ok actions ->
       failf "a configuration below the floor was planned: %s"
         (String.concat ", " (List.map action_string actions))
@@ -1133,7 +1160,7 @@ let test_an_image_at_the_command_surface_floor_still_runs_the_server () =
   let context =
     ctx ~orchestrator:Setup.Orchestrator_absent ~docker_probe:docker_present ()
   in
-  match Setup.plan_for_config config context with
+  match plan_for_config config context with
   | Error message -> failf "the floor itself was refused: %s" message
   | Ok actions ->
       check bool "the server is planned at the floor" true
@@ -1210,9 +1237,9 @@ let test_a_rejected_reading_reports_the_account_and_the_phases_left_unrun () =
   in
   let report =
     Setup.action_failure_report ~server:"1.2.3.4"
-      ~failed:(named "AwaitOrchestratorReady" actions)
+      ~failed:(named "CheckOrchestratorReady" actions)
       ~remaining:
-        (actions_after actions ~failed:(named "AwaitOrchestratorReady" actions))
+        (actions_after actions ~failed:(named "CheckOrchestratorReady" actions))
       ~reason:
         (Bondi_client.Orchestrator_probe.failure_message ~ip_address:"1.2.3.4"
            ~image:"mlopez1506/bondi-server:1.0.0" ~reason
@@ -1277,7 +1304,8 @@ let test_plan_preserve_precedes_the_orchestrator_recreate () =
       "StopOrchestrator";
       "RemoveOrchestrator";
       "RunServer";
-      "AwaitOrchestratorReady";
+      "AwaitOrchestratorRunning";
+      "CheckOrchestratorReady";
     ]
     (orchestrator_phase (plan config context))
 
@@ -1302,7 +1330,8 @@ let test_plan_no_preserve_without_a_section () =
       "StopOrchestrator";
       "RemoveOrchestrator";
       "RunServer";
-      "AwaitOrchestratorReady";
+      "AwaitOrchestratorRunning";
+      "CheckOrchestratorReady";
     ]
     (orchestrator_phase (plan config context))
 
@@ -1326,7 +1355,8 @@ let test_plan_preserve_precedes_a_stopped_orchestrator_recreate () =
       "PreserveCronPayloads nightly-report";
       "RemoveOrchestrator";
       "RunServer";
-      "AwaitOrchestratorReady";
+      "AwaitOrchestratorRunning";
+      "CheckOrchestratorReady";
     ]
     (orchestrator_phase (plan config context))
 
@@ -1362,7 +1392,8 @@ let test_plan_preserve_for_a_crontab_that_could_not_be_understood () =
       "StopOrchestrator";
       "RemoveOrchestrator";
       "RunServer";
-      "AwaitOrchestratorReady";
+      "AwaitOrchestratorRunning";
+      "CheckOrchestratorReady";
     ]
   in
   List.iter
@@ -1509,7 +1540,8 @@ let test_plan_exited_orchestrator_is_removed_before_running () =
         "PullOrchestrator";
         "RemoveOrchestrator";
         "RunServer";
-        "AwaitOrchestratorReady";
+        "AwaitOrchestratorRunning";
+        "CheckOrchestratorReady";
         "CleanAlloyConfig";
       ]
     actions
@@ -1536,7 +1568,8 @@ let test_plan_running_orchestrator_is_removed_after_stopping () =
         "StopOrchestrator";
         "RemoveOrchestrator";
         "RunServer";
-        "AwaitOrchestratorReady";
+        "AwaitOrchestratorRunning";
+        "CheckOrchestratorReady";
         "CleanAlloyConfig";
       ]
     actions
@@ -1586,7 +1619,8 @@ let test_plan_action_order () =
         "StopOrchestrator";
         "RemoveOrchestrator";
         "RunServer";
-        "AwaitOrchestratorReady";
+        "AwaitOrchestratorRunning";
+        "CheckOrchestratorReady";
         "CleanAlloyConfig";
       ]
     actions
@@ -1627,7 +1661,8 @@ let test_plan_cron_only_no_acme () =
         "RequireCronCurl";
         "PullOrchestrator";
         "RunServer";
-        "AwaitOrchestratorReady";
+        "AwaitOrchestratorRunning";
+        "CheckOrchestratorReady";
         "CleanAlloyConfig";
       ]
     actions
@@ -1991,7 +2026,7 @@ let test_plan_for_config_reads_declared_containers () =
       ~orchestrator:(unchanged_orchestrator ())
       ~docker_probe:docker_present ()
   in
-  match Setup.plan_for_config config context with
+  match plan_for_config config context with
   | Error message -> fail message
   | Ok actions ->
       check_managed_actions
@@ -2014,7 +2049,7 @@ let test_plan_for_config_surfaces_invalid_declaration () =
       ~orchestrator:(unchanged_orchestrator ())
       ~docker_probe:docker_present ()
   in
-  match Setup.plan_for_config config context with
+  match plan_for_config config context with
   | Ok _ -> fail "expected an invalid restart policy to be rejected"
   | Error message ->
       check bool "names the offending value"
@@ -2035,7 +2070,7 @@ let test_plan_for_config_rejects_unobserved_with_declarations () =
       ~orchestrator:(unchanged_orchestrator ())
       ~docker_probe:docker_present ()
   in
-  match Setup.plan_for_config config context with
+  match plan_for_config config context with
   | Ok _ -> fail "expected a failed managed-container lookup to be rejected"
   | Error message ->
       check bool "carries the underlying failure"
@@ -2052,7 +2087,7 @@ let test_plan_for_config_allows_unobserved_without_declarations () =
       ~orchestrator:(unchanged_orchestrator ())
       ~docker_probe:docker_present ()
   in
-  match Setup.plan_for_config config context with
+  match plan_for_config config context with
   | Error message -> fail message
   | Ok actions -> check_managed_actions ~expected:[] actions
 
@@ -2402,7 +2437,7 @@ let plan_with_probes ?alloy ~orchestrator_probe ~alloy_probe () =
       ~alloy_state:(Setup.alloy_state_of_probe alloy_probe)
       ~docker_probe:docker_present ()
   in
-  Setup.plan_for_config config context
+  plan_for_config config context
 
 (* Read as an absence, an unread orchestrator listing plans a [docker run]
    against a name that may already be taken, and the transport error the client
@@ -2465,7 +2500,8 @@ let test_plan_for_config_allows_undetermined_alloy_without_declaration () =
             "StopOrchestrator";
             "RemoveOrchestrator";
             "RunServer";
-            "AwaitOrchestratorReady";
+            "AwaitOrchestratorRunning";
+            "CheckOrchestratorReady";
           ]
         actions
 
@@ -2489,7 +2525,8 @@ let test_plan_for_config_proceeds_when_probes_succeed () =
             "StopOrchestrator";
             "RemoveOrchestrator";
             "RunServer";
-            "AwaitOrchestratorReady";
+            "AwaitOrchestratorRunning";
+            "CheckOrchestratorReady";
             "PullAlloy";
             "RequireAlloyCurl";
             "EnsureJournalStorage";
@@ -2571,7 +2608,12 @@ let test_orchestrator_pull_precedes_stop_and_remove () =
   (* No container to tear down, and still a pull ahead of the run: an image
      that cannot be fetched fails here, before anything else in the phase. *)
   check (list string) "an absent container"
-    [ "PullOrchestrator"; "RunServer"; "AwaitOrchestratorReady" ]
+    [
+      "PullOrchestrator";
+      "RunServer";
+      "AwaitOrchestratorRunning";
+      "CheckOrchestratorReady";
+    ]
     (orchestrator_phase
        (plan
           (make_config ~user_service:None ~cron_jobs:None ~version:"1.0.0" ())
@@ -2650,7 +2692,9 @@ let orchestrator_check actions =
       | Setup.StopOrchestrator
       | Setup.RemoveOrchestrator
       | Setup.RunServer _
-      | Setup.AwaitOrchestratorReady
+      | Setup.AwaitOrchestratorRunning
+      | Setup.CheckOrchestratorReady
+      | Setup.UnscheduleCronJobs _
       | Setup.EnsureJournalStorage
       | Setup.EnsureAlloyState
       | Setup.RequireAlloyCurl
@@ -2688,7 +2732,9 @@ let alloy_check actions =
       | Setup.StopOrchestrator
       | Setup.RemoveOrchestrator
       | Setup.RunServer _
-      | Setup.AwaitOrchestratorReady
+      | Setup.AwaitOrchestratorRunning
+      | Setup.CheckOrchestratorReady
+      | Setup.UnscheduleCronJobs _
       | Setup.EnsureJournalStorage
       | Setup.EnsureAlloyState
       | Setup.RequireAlloyCurl
@@ -2725,7 +2771,8 @@ let orchestrator_teardown =
     "StopOrchestrator";
     "RemoveOrchestrator";
     "RunServer";
-    "AwaitOrchestratorReady";
+    "AwaitOrchestratorRunning";
+    "CheckOrchestratorReady";
   ]
 
 (* A second setup on a cron host where nothing changed. Recreating the
@@ -3149,7 +3196,9 @@ let as_run ~verdict actions =
       | Setup.StopOrchestrator
       | Setup.RemoveOrchestrator
       | Setup.RunServer _
-      | Setup.AwaitOrchestratorReady
+      | Setup.AwaitOrchestratorRunning
+      | Setup.CheckOrchestratorReady
+      | Setup.UnscheduleCronJobs _
       | Setup.EnsureJournalStorage
       | Setup.EnsureAlloyState
       | Setup.RequireAlloyCurl
@@ -3320,7 +3369,7 @@ let test_kept_alloy_with_a_missing_file_is_replaced () =
    is stopped. *)
 let test_unparseable_orchestrator_version_refused_before_any_action () =
   let plan_for_version version =
-    Setup.plan_for_config
+    plan_for_config
       (make_config ~user_service:None ~cron_jobs:None ~version ())
       (ctx
          ~orchestrator:
@@ -4169,6 +4218,357 @@ let test_a_correction_lands_before_the_actions_own_change () =
     (Setup.changes_of_action ~corrections:[ corrected ] ~reported_by_arm:[]
        Setup.CorrectAlloyConfigMode)
 
+(* ------------------------------------------------------------------------- *)
+(* Cron job removal                                                          *)
+(* ------------------------------------------------------------------------- *)
+
+(* A fresh box with alloy declared, so the plan has an orchestrator phase that
+   ends in its readiness check and an alloy phase after it: where the removal
+   lands is then a position among actions the plan really holds. No cron
+   job is declared, so the section's [old] is undeclared. *)
+let removal_config =
+  make_config ~alloy:(Some minimal_alloy) ~user_service:None ~cron_jobs:None
+    ~version:"1.0.0" ()
+
+let section_holding_old =
+  Crontab_listing.Section { entries = [ Crontab_listing.Named "old" ] }
+
+let removal_context crontab =
+  ctx ~crontab ~orchestrator:Setup.Orchestrator_absent
+    ~docker_probe:docker_present ()
+
+(* The verdict is read by the module setup reads it with, from the readings the
+   context carries, so no case pins a verdict those readings could not give. *)
+let removal_verdict ~declared ~crontab ~payloads =
+  Cron_removal.verdict ~declared
+    ~wanted_version:removal_config.bondi_server.version ~crontab ~payloads
+
+let removal_plan ~verdict ~answer crontab =
+  match
+    Setup.plan_for_config removal_config ~verdict ~answer
+      (removal_context crontab)
+  with
+  | Ok actions -> List.map action_string actions
+  | Error message -> failf "a fresh box plans: %s" message
+
+(* The same section with [old] declared: the plan this box gets when nothing
+   in its section is stale. *)
+let plan_with_nothing_stale () =
+  removal_plan
+    ~verdict:
+      (removal_verdict ~declared:[ "old" ] ~crontab:section_holding_old
+         ~payloads:Cron_payload.Root_absent)
+    ~answer:(Some Confirmation.Confirmed) section_holding_old
+
+let test_confirmed_plans_unschedule_after_orchestrator () =
+  let verdict =
+    removal_verdict ~declared:[] ~crontab:section_holding_old
+      ~payloads:Cron_payload.Root_absent
+  in
+  check (list string)
+    "the removal runs between the wait and the check, ahead of alloy"
+    [
+      "EnsureDocker";
+      "EnsureNetwork bondi-network";
+      "PullOrchestrator";
+      "RunServer";
+      "AwaitOrchestratorRunning";
+      "UnscheduleCronJobs old";
+      "CheckOrchestratorReady";
+      "PullAlloy";
+      "RequireAlloyCurl";
+      "EnsureJournalStorage";
+      "EnsureAlloyState";
+      "RequireAlloyPort";
+      "EnsureAlloyConfig";
+      "WriteAlloyEnv";
+      "RunAlloy";
+      "AwaitAlloyHealthy";
+    ]
+    (removal_plan ~verdict ~answer:(Some Confirmation.Confirmed)
+       section_holding_old);
+  check bool "the removal is its own phase" true
+    (Setup.phase_of_action (Setup.UnscheduleCronJobs { jobs = [ "old" ] })
+    = Setup_phases.Cron_removal)
+
+(* The actions from the orchestrator's start to the end of its phase, as
+   strings: the part of a recreate the removal has to sit inside. *)
+let from_the_start actions =
+  let rec drop = function
+    | [] -> []
+    | "RunServer" :: _ as rest -> rest
+    | _ :: rest -> drop rest
+  in
+  List.filteri
+    (fun index _ -> index < 4)
+    (drop (List.map action_string actions))
+
+(* Every route that creates the container runs the removal after the wait and
+   before the check. The check compares the section with the payload directory,
+   and on a box whose undeclared job has a line and no files it refuses the
+   host. Taken ahead of the removal, it would stop the run before the one phase
+   that removes that line, on every setup that recreates the orchestrator. That
+   includes the upgrade that first brings an orchestrator able to remove jobs.
+   The running case is a container from an older version, so its configuration
+   differs and the plan replaces it without an image check. *)
+let test_confirmed_removal_runs_before_a_recreated_orchestrators_check () =
+  let verdict =
+    removal_verdict ~declared:[] ~crontab:section_holding_old
+      ~payloads:Cron_payload.Root_absent
+  in
+  let expected =
+    [
+      "RunServer";
+      "AwaitOrchestratorRunning";
+      "UnscheduleCronJobs old";
+      "CheckOrchestratorReady";
+    ]
+  in
+  List.iter
+    (fun (label, orchestrator) ->
+      match
+        Setup.plan_for_config removal_config ~verdict
+          ~answer:(Some Confirmation.Confirmed)
+          (ctx ~crontab:section_holding_old ~orchestrator
+             ~docker_probe:docker_present ())
+      with
+      | Error message -> failf "%s plans: %s" label message
+      | Ok actions ->
+          check (list string) label expected (from_the_start actions))
+    [
+      ( "an older orchestrator, replaced",
+        orchestrator_created_by_setup ~cron_payload_needed:true
+          ~version:"0.32.0" () );
+      ("a stopped orchestrator, recreated", Setup.Orchestrator_not_running);
+    ]
+
+(* A kept orchestrator ends its phase on the image check, and the check picks
+   one of two lists. Kept, the container is not started again and takes no
+   readings, so the removal is the whole of the kept list and follows the check.
+   Replaced because the image moved, the replacement is a recreate like any
+   other and runs the removal between its wait and its check. The removal is in
+   neither list twice and in nothing the check does not pick. The container was
+   created holding a section, so its configuration matches. *)
+let test_confirmed_removal_follows_a_kept_orchestrators_check () =
+  let verdict =
+    removal_verdict ~declared:[] ~crontab:section_holding_old
+      ~payloads:Cron_payload.Root_absent
+  in
+  match
+    Setup.plan_for_config removal_config ~verdict
+      ~answer:(Some Confirmation.Confirmed)
+      (ctx ~crontab:section_holding_old
+         ~orchestrator:
+           (orchestrator_created_by_setup ~cron_payload_needed:true
+              ~version:"1.0.0" ())
+         ~docker_probe:docker_present ())
+  with
+  | Error message -> failf "a kept orchestrator plans: %s" message
+  | Ok actions -> (
+      check (list string) "the check, then alloy, with no removal of its own"
+        [
+          "EnsureDocker";
+          "EnsureNetwork bondi-network";
+          "PullOrchestrator";
+          "CheckOrchestratorImage";
+          "PullAlloy";
+        ]
+        (List.filteri
+           (fun index _ -> index < 5)
+           (List.map action_string actions));
+      match orchestrator_check actions with
+      | [ { Setup.kept; replacement } ] ->
+          check (list string) "kept: the removal follows the check"
+            [ "UnscheduleCronJobs old" ]
+            (List.map action_string kept);
+          check (list string) "replaced: between the wait and the check"
+            [
+              "RunServer";
+              "AwaitOrchestratorRunning";
+              "UnscheduleCronJobs old";
+              "CheckOrchestratorReady";
+            ]
+            (from_the_start replacement)
+      | checks ->
+          failf "expected one orchestrator image check, found %d"
+            (List.length checks))
+
+(* The absence is held against the confirmed case above, on the same section
+   and the same verdict: only the answer differs, so an unchanged plan here is
+   the answer's doing and not a fixture that never reached the removal. *)
+let test_declined_plans_nothing () =
+  let verdict =
+    removal_verdict ~declared:[] ~crontab:section_holding_old
+      ~payloads:Cron_payload.Root_absent
+  in
+  let expected = plan_with_nothing_stale () in
+  check (list string) "declined plans what nothing stale plans" expected
+    (removal_plan ~verdict ~answer:(Some Confirmation.Declined)
+       section_holding_old);
+  check (list string) "no terminal plans what nothing stale plans" expected
+    (removal_plan ~verdict ~answer:(Some Confirmation.No_terminal)
+       section_holding_old)
+
+(* A yes to a list nobody could read removes nothing. The unlisted directory is
+   the confirmed case's own section, so the payload reading is all that
+   differs from a plan that removes. *)
+let test_not_checked_plans_nothing () =
+  let unread = Crontab_listing.Unreadable "the host refused sudo -n" in
+  check (list string) "an unread section plans no removal"
+    (plan_with_nothing_stale ())
+    (removal_plan
+       ~verdict:
+         (removal_verdict ~declared:[] ~crontab:unread
+            ~payloads:Cron_payload.Root_absent)
+       ~answer:(Some Confirmation.Confirmed) unread);
+  check (list string) "an unlisted payload directory plans no removal"
+    (plan_with_nothing_stale ())
+    (removal_plan
+       ~verdict:
+         (removal_verdict ~declared:[] ~crontab:section_holding_old
+            ~payloads:(Cron_payload.Unlisted "the host refused sudo -n"))
+       ~answer:(Some Confirmation.Confirmed) section_holding_old)
+
+(* Which jobs went is the box's answer, not the plan's: a name sent may no
+   longer be in the section by the time it arrives. So the action carries no
+   change of its own, and what its arm reports is the whole of what it adds. *)
+let test_unschedule_reports_no_plan_change () =
+  let unschedule = Setup.UnscheduleCronJobs { jobs = [ "old"; "gone" ] } in
+  check (option change) "the plan claims no change" None
+    (Setup.reported_change unschedule);
+  check (list change) "the arm's account is the action's whole account"
+    [ Setup_changes.Cron_job_removed "old" ]
+    (Setup.changes_of_action ~corrections:[]
+       ~reported_by_arm:[ Setup_changes.Cron_job_removed "old" ]
+       unschedule)
+
+(* The removal's arm driven through [interpret] against a stub host that keeps
+   what it was handed: the command on one file, the request on another, and
+   answers [unschedule]'s own shape. So the arm, the request and the decoder
+   are exercised together, the way a confirmed setup runs them. *)
+let unschedule_stub ~argv ~request ~answer ~status =
+  Printf.sprintf
+    "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %s\ncat > %s\n%s\nexit %d\n"
+    (Filename.quote argv) (Filename.quote request) answer status
+
+let interpret_unschedule ~answer ~status actions =
+  let argv = Filename.temp_file "bondi-unschedule-argv-" "" in
+  let request = Filename.temp_file "bondi-unschedule-request-" "" in
+  Fun.protect
+    ~finally:(fun () ->
+      List.iter
+        (fun path ->
+          try Sys.remove path with
+          | Sys_error _ -> ())
+        [ argv; request ])
+    (fun () ->
+      let outcome =
+        Client_fixtures.with_ssh_stub
+          (unschedule_stub ~argv ~request ~answer ~status) (fun () ->
+            Setup.interpret ~cron_payload_needed:true unroutable_server
+              removal_config actions)
+      in
+      let read path = In_channel.with_open_bin path In_channel.input_all in
+      (outcome, read argv, read request))
+
+(* What the box answered is what is recorded: the job whose line came out is a
+   change, and the job the section no longer held is not, in the same answer. *)
+let test_unschedule_answer_records_changes () =
+  let (_, changes, applied), argv, request =
+    interpret_unschedule
+      ~answer:
+        {|echo '{"removed":[{"job":"old","line_removed":true,"files_removed":true},{"job":"gone","line_removed":false,"files_removed":false}]}'|}
+      ~status:0
+      [ Setup.UnscheduleCronJobs { jobs = [ "old"; "gone" ] } ]
+  in
+  check (result unit string) "the removal went through" (Ok ()) applied;
+  check (list change) "only the removed line is a change"
+    [ Setup_changes.Cron_job_removed "old" ]
+    changes;
+  check bool "unschedule ran inside the orchestrator" true
+    (Test_helpers.contains
+       ~needle:"docker exec -i bondi-orchestrator bondi-server unschedule" argv);
+  check bool "the request named both jobs" true
+    (Test_helpers.contains ~needle:{|"jobs":["old","gone"]|} request)
+
+(* A refused removal is the phase's failure, as any phase's is: what follows it
+   does not run, and the report says so. The affirmative arm is the case above,
+   on the same action. The actions are the tail a recreate plans, so the
+   orchestrator's check, which never ran, is named among what did not run. *)
+let test_unschedule_failure_is_phase_failure () =
+  let (_, changes, applied), _, _ =
+    interpret_unschedule
+      ~answer:"echo 'unschedule refused: the crontab could not be written' >&2"
+      ~status:1
+      [
+        Setup.UnscheduleCronJobs { jobs = [ "old" ] };
+        Setup.CheckOrchestratorReady;
+        Setup.PullAlloy;
+      ]
+  in
+  check (list change) "no removal is recorded" [] changes;
+  match applied with
+  | Ok () -> fail "a refused removal stopped nothing"
+  | Error message ->
+      check bool "the box's own words" true
+        (Test_helpers.contains
+           ~needle:"unschedule refused: the crontab could not be written"
+           message);
+      check bool "the removal and what follows it are named" true
+        (Test_helpers.contains
+           ~needle:
+             "setup stopped part-way through the cron job removal phase on \
+              server 192.0.2.1, so these phases did not run: orchestrator, \
+              alloy."
+           message)
+
+(* Answers the payload listing, by the marker only that command prints, and
+   nothing else; every other reading gets the silence a host gives for
+   something it does not hold. The listing is in the words the reader expects,
+   with the paths built by the module that writes them. *)
+let payload_listing_stub =
+  Printf.sprintf
+    "#!/bin/sh\n\
+     cat > /dev/null\n\
+     case \"$*\" in\n\
+     *BONDI_CRON_PAYLOAD_LISTED*) printf '%%s\\n' BONDI_CRON_PAYLOAD_LISTED %s \
+     %s BONDI_CRON_PAYLOAD_END ;;\n\
+     esac\n\
+     exit 0\n"
+    (Filename.quote (Bondi_common.Cron_exec_line.run_file_of "old"))
+    (Filename.quote (Bondi_common.Cron_exec_line.env_file_of "old"))
+
+let payloads_string = function
+  | Cron_payload.Payloads { files } -> "Payloads " ^ String.concat "," files
+  | Cron_payload.Root_absent -> "Root_absent"
+  | Cron_payload.Unlisted _ -> "Unlisted"
+
+(* The listing is read on every run, whatever the configuration declares:
+   [gather_context] is not handed one. A listing that fails is a reading like
+   any other, so the gather still answers and the failure is carried. *)
+let test_gather_reads_payloads () =
+  (match
+     Client_fixtures.with_ssh_stub payload_listing_stub (fun () ->
+         Setup.gather_context unroutable_server)
+   with
+  | Error message -> failf "a gather answers: %s" message
+  | Ok context ->
+      check string "the payload directory the host listed"
+        (String.concat ","
+           [
+             "Payloads " ^ Bondi_common.Cron_exec_line.run_file_of "old";
+             Bondi_common.Cron_exec_line.env_file_of "old";
+           ])
+        (payloads_string context.Setup.payloads));
+  match
+    Client_fixtures.with_ssh_stub "#!/bin/sh\ncat > /dev/null\nexit 255\n"
+      (fun () -> Setup.gather_context unroutable_server)
+  with
+  | Error message -> failf "a failed listing fails no gather: %s" message
+  | Ok context ->
+      check string "a listing the host was never reached for" "Unlisted"
+        (payloads_string context.Setup.payloads)
+
 let () =
   run "Setup.plan"
     [
@@ -4451,6 +4851,29 @@ let () =
           test_case "logs=true" `Quick test_excluded_containers_logs_true;
           test_case "logs=None" `Quick test_excluded_containers_logs_none;
           test_case "logs=false" `Quick test_excluded_containers_logs_false;
+        ] );
+      ( "cron job removal",
+        [
+          test_case
+            "confirmed plans the removal inside the orchestrator's readings"
+            `Quick test_confirmed_plans_unschedule_after_orchestrator;
+          test_case "a recreated orchestrator's check follows the removal"
+            `Quick
+            test_confirmed_removal_runs_before_a_recreated_orchestrators_check;
+          test_case "the removal follows a kept orchestrator's check" `Quick
+            test_confirmed_removal_follows_a_kept_orchestrators_check;
+          test_case "declined or no terminal plans nothing" `Quick
+            test_declined_plans_nothing;
+          test_case "a verdict not checked plans nothing" `Quick
+            test_not_checked_plans_nothing;
+          test_case "the removal claims no change of its own" `Quick
+            test_unschedule_reports_no_plan_change;
+          test_case "the box's answer is what is recorded" `Quick
+            test_unschedule_answer_records_changes;
+          test_case "a refused removal is the phase's failure" `Quick
+            test_unschedule_failure_is_phase_failure;
+          test_case "the gather reads the payload listing" `Quick
+            test_gather_reads_payloads;
         ] );
       ( "a server's run",
         [

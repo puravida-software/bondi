@@ -38,6 +38,7 @@ module Handler_error = Handler_error
 module Status = Status
 module Deploy = Deploy
 module Run = Run
+module Unschedule = Unschedule
 module Crontab = Crontab
 module Docker = Docker
 module Strategy = Strategy

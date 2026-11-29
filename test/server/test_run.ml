@@ -43,7 +43,7 @@ let test_networking_conf_from_network () =
 
 let test_run_opts_carries_network () =
   let opts : Docker.run_image_options =
-    Run.run_opts ~container_name:"nightly-1" ~full_image:"myapp:v1"
+    Run.run_opts ~container_name:"nightly-1" ~full_image:"myapp:v1" ~env:None
       (mk_payload ~network:"bondi-network" ())
   in
   check_networking_conf "payload network reaches the run options"
@@ -52,7 +52,7 @@ let test_run_opts_carries_network () =
 
 let test_run_opts_absent_network () =
   let opts : Docker.run_image_options =
-    Run.run_opts ~container_name:"nightly-1" ~full_image:"myapp:v1"
+    Run.run_opts ~container_name:"nightly-1" ~full_image:"myapp:v1" ~env:None
       (mk_payload ())
   in
   check_networking_conf "absent payload network reaches the run options"
@@ -68,7 +68,7 @@ let show_restart_policy (host_config : Docker.host_config option) =
 
 let test_cron_run_container_declares_no_restart_policy () =
   let opts : Docker.run_image_options =
-    Run.run_opts ~container_name:"nightly-1" ~full_image:"myapp:v1"
+    Run.run_opts ~container_name:"nightly-1" ~full_image:"myapp:v1" ~env:None
       (mk_payload ~network:"bondi-network" ())
   in
   (* Affirmative arm on the same value: if the cron labels are there, the
@@ -94,7 +94,7 @@ let test_cron_run_container_declares_no_restart_policy () =
 let test_run_opts_uses_journald_driver () =
   let opts : Docker.run_image_options =
     Run.run_opts ~container_name:"nightly-1759312345.123" ~full_image:"myapp:v1"
-      (mk_payload ())
+      ~env:None (mk_payload ())
   in
   match opts.host_config with
   | None -> Alcotest.fail "expected a host config on the run options"
@@ -125,7 +125,7 @@ let test_run_opts_uses_journald_driver () =
 let test_run_opts_labels_cron_with_job_name () =
   let opts : Docker.run_image_options =
     Run.run_opts ~container_name:"nightly-1759312345.123" ~full_image:"myapp:v1"
-      (mk_payload ())
+      ~env:None (mk_payload ())
   in
   match opts.config.labels with
   | None -> Alcotest.fail "expected cron labels on the run options"
@@ -528,7 +528,7 @@ let test_existing_of_own_job () =
     ~labels:(Some [ ("bondi.type", "cron"); ("bondi.name", "nightly") ]);
   let written =
     (Run.run_opts ~container_name:"nightly-1759312345.123"
-       ~full_image:"myapp:v1" (mk_payload ()))
+       ~full_image:"myapp:v1" ~env:None (mk_payload ()))
       .config
       .labels
   in
@@ -648,7 +648,33 @@ let nth_listing sequence =
     incr reads;
     List.nth sequence i
 
-let run_against ~respond ?alert_sinks () =
+(* A payload root of the test's own, holding [job]'s secret environment file
+   with [env_file]'s contents, or no file at all for [None]. The root and the
+   job's directory are made either way, so [None] is the file's absence alone. *)
+let with_payload_root ~env_file body =
+  let root = Filename.temp_file "bondi-run-payloads" "" in
+  Sys.remove root;
+  Unix.mkdir root 0o700;
+  let dir = Filename.concat root job in
+  Unix.mkdir dir 0o700;
+  let env = Filename.concat dir "env" in
+  Fun.protect
+    ~finally:(fun () ->
+      if Sys.file_exists env then Sys.remove env;
+      Unix.rmdir dir;
+      Unix.rmdir root)
+    (fun () ->
+      (match env_file with
+      | None -> ()
+      | Some contents ->
+          Out_channel.with_open_bin env (fun oc ->
+              Out_channel.output_string oc contents));
+      body root)
+
+(* Every request the run made, as method, target and body, with the run's
+   answer and the sinks each alert went to. *)
+let run_against_with_bodies ~respond ~env_file ?alert_sinks () =
+  with_payload_root ~env_file @@ fun payload_root ->
   let engine, net = Server_test_helpers.Fake_engine.make ~respond in
   let clock = Eio_mock.Clock.make () in
   let client = Docker.create () in
@@ -657,8 +683,16 @@ let run_against ~respond ?alert_sinks () =
     dispatched := !dispatched @ [ List.map Alert.sink_url targets ]
   in
   let body = run_body ~job ?alert_sinks ~image:"myapp:v1" () in
-  let result = Run.run ~clock ~client ~net ~deliver body in
-  (Server_test_helpers.Fake_engine.calls engine, result, !dispatched)
+  let result = Run.run ~clock ~client ~net ~deliver ~payload_root body in
+  (Server_test_helpers.Fake_engine.calls_with_bodies engine, result, !dispatched)
+
+let run_against ~respond ~env_file ?alert_sinks () =
+  let requests, result, dispatched =
+    run_against_with_bodies ~respond ~env_file ?alert_sinks ()
+  in
+  ( List.map (fun (meth, target, _) -> (meth, target)) requests,
+    result,
+    dispatched )
 
 let made calls ~meth ~needle =
   List.filter (fun (m, t) -> m = meth && has needle t) calls
@@ -690,10 +724,108 @@ let refused_message ~label = function
         true (has job msg);
       msg
 
+(* The seam the run takes its environment from. A missing file refuses, naming
+   the job and the file, and the refusal is a start that failed; an empty file
+   on the same job is a job with no secrets, which runs on its plain
+   environment. *)
+let test_env_absent_refuses_before_start () =
+  let module Cron_secrets = Bondi_server.Cron_secrets in
+  let path = "/etc/bondi/cron/nightly/env" in
+  let plain = Some [ ("RUN_ENV", "paper") ] in
+  (match
+     Run.env_for_job ~job:"nightly" ~path plain (Ok Cron_secrets.Absent)
+   with
+  | Ok _ -> Alcotest.fail "a missing env file must refuse the run"
+  | Error msg ->
+      Alcotest.(check bool) ("names the job: " ^ msg) true (has "nightly" msg);
+      Alcotest.(check bool) ("names the file: " ^ msg) true (has path msg);
+      Alcotest.(check bool)
+        "names no value from the payload" false (has "paper" msg);
+      Alcotest.check outcome_testable "alerts as a run that never started"
+        (Alert.Start_failed msg)
+        (Run.outcome_of_result (Error msg)));
+  (match
+     Run.env_for_job ~job:"nightly" ~path plain
+       (Error ("could not read " ^ path ^ ": Is a directory"))
+   with
+  | Ok _ -> Alcotest.fail "an unreadable env file must refuse the run"
+  | Error msg ->
+      Alcotest.(check bool)
+        ("an unreadable file names the job: " ^ msg)
+        true (has "nightly" msg);
+      Alcotest.(check bool) ("and the file: " ^ msg) true (has path msg));
+  Alcotest.(check (result (option (list string)) string))
+    "an empty file gives the plain environment only"
+    (Ok (Some [ "RUN_ENV=paper" ]))
+    (Run.env_for_job ~job:"nightly" ~path plain (Ok (Cron_secrets.Present [])));
+  Alcotest.(check (result (option (list string)) string))
+    "the file's secret joins the plain environment"
+    (Ok (Some [ "RUN_ENV=paper"; "TOKEN=s3cr3t" ]))
+    (Run.env_for_job ~job:"nightly" ~path plain
+       (Ok (Cron_secrets.Present [ ("TOKEN", "s3cr3t") ])));
+  Alcotest.(check (result (option (list string)) string))
+    "nothing on either side is no environment" (Ok None)
+    (Run.env_for_job ~job:"nightly" ~path None (Ok (Cron_secrets.Present [])))
+
+let created_bodies requests =
+  List.filter_map
+    (fun (meth, target, body) ->
+      if meth = "POST" && has "/containers/create" target then Some body
+      else None)
+    requests
+
+(* The whole run on one root: with the job's env file gone, nothing is read
+   from the box, nothing is created, the answer names the file and the failure
+   sinks hear of a run that never started. The same root holding the file
+   creates the container with the file's secret in it. *)
+let test_run_without_its_env_file_starts_nothing () =
+  Eio_mock.Backend.run @@ fun () ->
+  let respond = respond ~listings:(nth_listing [ (200, "[]") ]) in
+  let requests, result, dispatched =
+    run_against_with_bodies ~env_file:None ~alert_sinks:alerting_sinks_json
+      ~respond ()
+  in
+  Alcotest.(check int)
+    "nothing reached the engine but the version probe" 0
+    (List.length
+       (List.filter
+          (fun (_, target, _) -> not (has "/version" target))
+          requests));
+  (match result with
+  | Ok _ -> Alcotest.fail "a run without its env file must not start"
+  | Error err ->
+      let msg = Handler_error.message err in
+      Alcotest.(check int)
+        "a box that disagrees with a well-formed request" 1
+        (Handler_error.exit_code err);
+      Alcotest.(check bool) ("names the job: " ^ msg) true (has job msg);
+      Alcotest.(check bool)
+        ("names the env file: " ^ msg)
+        true
+        (has (job ^ "/env") msg));
+  Alcotest.(check (list (list string)))
+    "the refusal alerts the failure sinks as a run that never started"
+    [ [ "https://sink.example.com/x" ] ]
+    dispatched;
+  let requests, result, _ =
+    run_against_with_bodies ~env_file:(Some "TOKEN=s3cr3t\n") ~respond ()
+  in
+  (match result with
+  | Ok response -> Alcotest.(check int) "the run completes" 0 response.exit_code
+  | Error err -> Alcotest.fail (Handler_error.message err));
+  match created_bodies requests with
+  | [ body ] ->
+      Alcotest.(check bool)
+        "the container is created with the file's secret" true
+        (has "TOKEN=s3cr3t" body)
+  | bodies ->
+      Alcotest.failf "expected one container created, got %d"
+        (List.length bodies)
+
 let test_foreign_refuses_before_start () =
   Eio_mock.Backend.run @@ fun () ->
   let calls, result, dispatched =
-    run_against ~alert_sinks:alerting_sinks_json
+    run_against ~env_file:(Some "") ~alert_sinks:alerting_sinks_json
       ~respond:(respond ~listings:(nth_listing [ (200, foreign_listing) ]))
       ()
   in
@@ -710,7 +842,7 @@ let test_foreign_refuses_before_start () =
 let test_a_failed_first_lookup_names_the_job () =
   Eio_mock.Backend.run @@ fun () ->
   let calls, result, _ =
-    run_against
+    run_against ~env_file:(Some "")
       ~respond:(respond ~listings:(nth_listing [ (500, "listing refused") ]))
       ()
   in
@@ -725,7 +857,7 @@ let test_a_failed_first_lookup_names_the_job () =
 let test_own_container_is_replaced_after_the_run () =
   Eio_mock.Backend.run @@ fun () ->
   let calls, result, _ =
-    run_against
+    run_against ~env_file:(Some "")
       ~respond:(respond ~listings:(nth_listing [ (200, own_listing) ]))
       ()
   in
@@ -753,7 +885,7 @@ let test_own_container_is_replaced_after_the_run () =
 let test_cleanup_reads_the_name_again () =
   Eio_mock.Backend.run @@ fun () ->
   let calls, result, dispatched =
-    run_against ~alert_sinks:alerting_sinks_json
+    run_against ~env_file:(Some "") ~alert_sinks:alerting_sinks_json
       ~respond:
         (respond
            ~listings:(nth_listing [ (200, "[]"); (200, foreign_listing) ]))
@@ -781,7 +913,7 @@ let test_cleanup_warnings_name_the_job_and_container () =
   Eio_mock.Backend.run @@ fun () ->
   let warning_of ?remove ?rename listings =
     let _, result, _ =
-      run_against
+      run_against ~env_file:(Some "")
         ~respond:(respond ?remove ?rename ~listings:(nth_listing listings))
         ()
     in
@@ -829,7 +961,12 @@ let test_run_binds_its_own_net_and_clock_into_the_alert_channel () =
     dispatched := !dispatched @ [ List.map Alert.sink_url targets ]
   in
   let body = run_body ~alert_sinks:alerting_sinks_json ~image:"myapp" () in
-  (match Run.run ~clock ~client ~net ~deliver body with
+  (* No payload root exists here, so the untagged image's refusal answering
+     below is also the image being judged before the secrets are read. *)
+  (match
+     Run.run ~clock ~client ~net ~deliver
+       ~payload_root:"/nonexistent/bondi-run-test" body
+   with
   | Ok _ ->
       Alcotest.fail "an untagged image must be refused before anything starts"
   | Error err -> check_untagged_image_failure err);
@@ -914,6 +1051,10 @@ let () =
             test_start_seam_reads_the_name_itself;
           Alcotest.test_case "the cleanup seam reads the name itself" `Quick
             test_cleanup_seam_reads_the_name_itself;
+          Alcotest.test_case "an absent env file refuses before start" `Quick
+            test_env_absent_refuses_before_start;
+          Alcotest.test_case "a run without its env file starts nothing" `Quick
+            test_run_without_its_env_file_starts_nothing;
           Alcotest.test_case "foreign refuses before start" `Quick
             test_foreign_refuses_before_start;
           Alcotest.test_case "a failed first lookup names the job" `Quick

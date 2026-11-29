@@ -284,7 +284,9 @@ let unnamed_positions crontab =
         (fun entry ->
           match entry with
           | Crontab_listing.Named _ -> None
-          | Crontab_listing.Unnamed { position } -> Some position)
+          | Crontab_listing.Legacy { position; job = _ }
+          | Crontab_listing.Unnamed { position } ->
+              Some position)
         entries
   | Crontab_listing.No_section
   | Crontab_listing.Malformed _
@@ -333,7 +335,7 @@ let sentence_of_shortfall ~server ~job shortfall =
   | Env_file_missing ->
       Printf.sprintf
         "cron job %s on server %s has no secret environment file on the box, \
-         so it runs with an empty one until it is deployed again"
+         so it is refused at its next fire until it is deployed again"
         job server
   | Run_file_missing ->
       Printf.sprintf
