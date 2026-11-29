@@ -257,6 +257,31 @@ let test_proxyless_unreadable_version_refuses () =
     (refused_by Server_version.deploys_proxyless_service
        ~gate_name:"deploys_proxyless_service" "latest")
 
+(* The unschedule floor is the release whose server carries the subcommand that
+   takes a job off the box. The release before it is refused, naming the floor
+   and the subcommand that needs it; the floor and a later release are
+   accepted, so the refusal is the boundary's. An unreadable answer is a
+   refusal too, which is what a gate comparing strings would get wrong. *)
+let test_removes_cron_jobs_floor () =
+  let msg =
+    refused_by Server_version.removes_cron_jobs ~gate_name:"removes_cron_jobs"
+      "0.32.0"
+  in
+  names ~what:"the version it refused" "0.32.0" msg;
+  names ~what:"where the version came from" "bondi.yaml asks for bondi-server"
+    msg;
+  names ~what:"what is required" "0.33.0" msg;
+  names ~what:"the subcommand that needs it" "bondi-server unschedule" msg;
+  names ~what:"the field to set" "bondi_server.version" msg;
+  List.iter
+    (fun version ->
+      accepted_by Server_version.removes_cron_jobs
+        ~gate_name:"removes_cron_jobs" version)
+    [ Server_version.minimum_for_unschedule; "0.33.0"; "0.34.1" ];
+  names ~what:"what is required" "0.33.0"
+    (refused_by Server_version.removes_cron_jobs ~gate_name:"removes_cron_jobs"
+       "latest")
+
 let () =
   Alcotest.run "Server_version"
     [
@@ -320,5 +345,10 @@ let () =
             test_proxyless_accepts_0_32_0_and_above;
           Alcotest.test_case "an unreadable version is a refusal" `Quick
             test_proxyless_unreadable_version_refuses;
+        ] );
+      ( "removes_cron_jobs",
+        [
+          Alcotest.test_case "0.32 is refused naming 0.33.0; 0.33 on accepted"
+            `Quick test_removes_cron_jobs_floor;
         ] );
     ]

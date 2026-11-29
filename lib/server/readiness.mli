@@ -120,8 +120,7 @@ val observe :
       yields no disagreement in either direction and the probe passes, which is
       the whole of what it then claims: it found none, on a host it could not
       fully read. A failure carries every disagreement found, each with the
-      sentence that closes it, and one direction's sentence names no command
-      because there is none -- the file to edit is named instead.
+      sentence that names the command that closes it.
 
     Total: a probe that cannot be taken is an [Error] carrying the path and the
     system's reason for it, never an exception.
@@ -131,13 +130,14 @@ val observe :
     verdict is [Not_ready], so [check] leaves the not-ready exit code behind, so
     a client reading that status back over the transport stops the run that
     started the container. On the setup path that means the host is refused at
-    the orchestrator step, before anything downstream of it converges. And one
-    of the two directions -- a crontab line whose job holds no payload file at
-    all -- is the one [Bondi_common.Cron_divergence.remedy] says no command
-    clears: no deploy writes those files, because nothing in the configuration
-    names that job any more. So the refusal is not transient. It stands on every
-    invocation until an operator opens the crontab this probe named and removes
-    the entry by hand, and the run does not get further while it does.
+    the orchestrator step, before anything downstream of it converges. One of
+    the two directions -- a crontab line whose job holds no payload file at all
+    -- is often a job the configuration no longer names, so no deploy writes its
+    files. Setup is what removes that line, and it does so between the wait for
+    the container and this check, once an operator at a terminal has confirmed
+    the removal. So a confirmed removal reaches the check with the line already
+    gone. A declined or unattended one leaves it, and the refusal stands on
+    every recreate until a confirmed setup takes the line out.
 
     That is the intended reading and not an accident of the exit code: a host
     whose crontab fires jobs whose files are gone is misconverged, and failing

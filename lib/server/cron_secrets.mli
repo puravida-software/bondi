@@ -86,8 +86,39 @@ val write_run_file : name:string -> Yojson.Safe.t -> (unit, string) result
     keep out of the crontab, and this text is returned to whoever ran the
     subcommand and mailed by cron. *)
 
-val read_env_file : string -> (string * string) list
-(** The job's secrets, or the empty list when the file is absent or unreadable.
+val env_file_under : root:string -> string -> string
+(** [env_file_under ~root name] is the job's secret environment file under
+    [root] rather than under the fixed directory: {!env_file_of} when [root] is
+    {!Bondi_common.Cron_exec_line.cron_root}. The file's own name is taken from
+    {!env_file_of}, so the two cannot come to name different files. Only
+    meaningful for a name accepted by {!is_valid_name}. *)
 
-    Absence is not an error: a job deployed before this existed has no file, and
-    it should run with whatever the crontab carries rather than fail. *)
+(** What a job's secret environment file holds when a run reads it. *)
+type env_file =
+  | Present of (string * string) list
+      (** The file is there and parsed, possibly to nothing: a job with no
+          secrets has an empty file, which is not a missing one. *)
+  | Absent
+      (** No file at the path, its directory included. Nothing else answers
+          this: a file that is there and will not read is an [Error]. *)
+
+val read_env_file : root:string -> string -> (env_file, string) result
+(** [read_env_file ~root name] reads {!env_file_under}.
+
+    A missing file is {!Absent} and nothing else is. A path that is there and
+    cannot be read, and a name {!is_valid_name} rejects, are an [Error] naming
+    the path or the name and never the contents: a caller that read either as
+    absent, or as empty, could start the job without its secrets. The name is
+    checked before any I/O. *)
+
+val remove_job_files : root:string -> string -> (bool, string) result
+(** [remove_job_files ~root name] removes the job's run file and its secret
+    environment file under [root], in that order, and then their directory.
+    Production passes {!Bondi_common.Cron_exec_line.cron_root}.
+
+    Answers [Ok true] when any of the three was there and [Ok false] when none
+    was. A name {!is_valid_name} rejects is refused before any I/O, so a name
+    that could escape [root] removes nothing. A directory that holds anything
+    besides the two files is not emptied: the removal is an [Error] naming the
+    path, and whatever Bondi did not write stays. No error names a file's
+    contents. *)

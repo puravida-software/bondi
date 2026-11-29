@@ -459,6 +459,7 @@ let section title rows =
 
 let entry_cell = function
   | Crontab_listing.Named job -> job
+  | Crontab_listing.Legacy { position; job = _ }
   | Crontab_listing.Unnamed { position } ->
       Printf.sprintf "entry %d could not be read" position
 

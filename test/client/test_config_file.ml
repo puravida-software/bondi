@@ -1965,6 +1965,43 @@ bondi_server:
       check bool "myapp declares no cron jobs" true
         (Option.is_none config.cron_jobs)
 
+let mk_cron_job name ip : Config_file.cron_job =
+  {
+    name;
+    image = Test_helpers.image_reference "img";
+    schedule = Test_helpers.cron_schedule "* * * * *";
+    network = None;
+    env_vars = None;
+    secret_env_vars = None;
+    registry_user = None;
+    registry_pass = None;
+    alert_sinks = None;
+    exit_code_severities = None;
+    server = { ip_address = ip; ssh = None; port = None };
+  }
+
+(* What the manifest declares for one box, by name and in the manifest's order.
+   The third address is a box the manifest names for nothing, and its empty
+   answer is set against the two boxes that do get names from the same jobs. *)
+let test_declared_for_server () =
+  let jobs =
+    Some
+      [
+        mk_cron_job "backup" "1.2.3.4";
+        mk_cron_job "report" "5.6.7.8";
+        mk_cron_job "cleanup" "1.2.3.4";
+      ]
+  in
+  check (list string) "server A's two jobs, in manifest order"
+    [ "backup"; "cleanup" ]
+    (Config_file.declared_for_server ~ip_address:"1.2.3.4" jobs);
+  check (list string) "server B's one job" [ "report" ]
+    (Config_file.declared_for_server ~ip_address:"5.6.7.8" jobs);
+  check (list string) "a box the manifest names for nothing" []
+    (Config_file.declared_for_server ~ip_address:"9.9.9.9" jobs);
+  check (list string) "no cron jobs at all" []
+    (Config_file.declared_for_server ~ip_address:"1.2.3.4" None)
+
 let () =
   run "Config_file"
     [
@@ -2111,5 +2148,7 @@ let () =
             test_config_rejects_non_https_sink;
           test_case "rejects a schedule that is not a string, naming the job"
             `Quick test_config_rejects_non_string_schedule;
+          test_case "declared_for_server names one box's jobs" `Quick
+            test_declared_for_server;
         ] );
     ]

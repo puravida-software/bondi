@@ -1,4 +1,7 @@
-type entry = Named of string | Unnamed of { position : int }
+type entry =
+  | Named of string
+  | Legacy of { position : int; job : string }
+  | Unnamed of { position : int }
 
 type malformation = Bondi_common.Cron_section.malformation =
   | End_without_begin
@@ -96,7 +99,18 @@ let job_name_of_exec_line = Bondi_common.Cron_exec_line.job_name_of
 let entry_of_line ~position line =
   match job_name_of_exec_line line with
   | Some job -> Named job
-  | None -> Unnamed { position }
+  | None -> (
+      (* The orchestrator's splice names a legacy line by the payload it
+         carries, so a removal preview must too, or it reports as kept a line
+         the box then takes out. The name is held to the rule a job's own is:
+         one the writer could have produced. Everything else about the line
+         stays on the box. *)
+      match Bondi_common.Cron_legacy_line.job_name_of line with
+      | Some job when Bondi_common.Cron_job_name.is_safe_path_name job ->
+          Legacy { position; job }
+      | Some _
+      | None ->
+          Unnamed { position })
 
 (* Where the section is, is Bondi_common.Cron_section's answer and not a second
    one taken here. This module and the orchestrator's writer disagreeing about
@@ -231,7 +245,9 @@ let jobs_read listing =
            (fun entry ->
              match entry with
              | Named job -> Some job
-             | Unnamed { position = _ } -> None)
+             | Legacy { position = _; job = _ }
+             | Unnamed { position = _ } ->
+                 None)
            entries)
   | No_section -> Some []
   | Malformed _

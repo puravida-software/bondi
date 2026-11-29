@@ -76,9 +76,11 @@ let write_600 path contents =
    for both files the contents are the thing the file exists to keep out of the
    crontab, and this text is returned to whoever ran the subcommand and mailed
    by cron. *)
+let unsafe_name name =
+  Printf.sprintf "unsafe cron job name for a config path: %S" name
+
 let write_job_file ~name ~path_of contents =
-  if not (is_valid_name name) then
-    Error (Printf.sprintf "unsafe cron job name for a config path: %S" name)
+  if not (is_valid_name name) then Error (unsafe_name name)
   else
     try
       mkdir_p (dir_of name);
@@ -97,15 +99,72 @@ let write_env_file ~name entries =
 let write_run_file ~name payload =
   write_job_file ~name ~path_of:run_file_of (Yojson.Safe.to_string payload)
 
-let read_env_file name =
-  if not (is_valid_name name) then []
+type env_file = Present of (string * string) list | Absent
+
+(* A job's file under a root the caller names. The file's own name is the one
+   Cron_exec_line spells, so the file read or removed under a test's root and
+   the file the line's directory holds in production are named alike. *)
+let file_under ~root ~path_of name =
+  Filename.concat (Filename.concat root name) (Filename.basename (path_of name))
+
+let env_file_under ~root name = file_under ~root ~path_of:env_file_of name
+
+(* Missing is ENOENT at the open and nothing else: a directory that is gone
+   takes the file with it, and that is a removed job. Every other way of not
+   reading the file is an error, because a run that took it as missing or as
+   empty would start without its secrets. The message names the path and the
+   condition, never what was read. *)
+let read_env_file ~root name =
+  if not (is_valid_name name) then Error (unsafe_name name)
   else
-    let path = env_file_of name in
-    try
-      let ic = open_in_bin path in
-      Fun.protect
-        ~finally:(fun () -> close_in_noerr ic)
-        (fun () -> parse_file (really_input_string ic (in_channel_length ic)))
-    with
-    | Sys_error _ -> []
-    | End_of_file -> []
+    let path = env_file_under ~root name in
+    let unread reason =
+      Error (Printf.sprintf "could not read %s: %s" path reason)
+    in
+    match Unix.openfile path [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0 with
+    | exception Unix.Unix_error (Unix.ENOENT, _, _) -> Ok Absent
+    | exception Unix.Unix_error (e, _, _) -> unread (Unix.error_message e)
+    | fd -> (
+        (* A directory at the path opens, and is refused here: the channel
+           will not wrap one. The descriptor is then closed by hand, as no
+           channel owns it. *)
+        match Unix.in_channel_of_descr fd with
+        | exception Unix.Unix_error (e, _, _) ->
+            (try Unix.close fd with
+            | Unix.Unix_error _ -> ());
+            unread (Unix.error_message e)
+        | ic -> (
+            (* Read to the end rather than to a length asked for first, so the
+               read never trusts a size the path reports. *)
+            match
+              Fun.protect
+                ~finally:(fun () -> close_in_noerr ic)
+                (fun () -> In_channel.input_all ic)
+            with
+            | contents -> Ok (Present (parse_file contents))
+            | exception Sys_error reason -> unread reason))
+
+(* Whether [remove] found something at [path]: [false] for a path already gone,
+   which is the answer for a job that was never there. *)
+let removed_at remove path =
+  match remove path with
+  | () -> Ok true
+  | exception Unix.Unix_error (Unix.ENOENT, _, _) -> Ok false
+  | exception Unix.Unix_error (e, _, _) ->
+      Error
+        (Printf.sprintf "could not remove %s: %s" path (Unix.error_message e))
+
+(* The run file goes first: a fire that has not yet opened it then finds no job,
+   and one that has finds no env file and is refused by the run. The directory
+   is removed with rmdir and not emptied, so anything in it Bondi did not write
+   stays, and the removal says so. *)
+let remove_job_files ~root name =
+  if not (is_valid_name name) then Error (unsafe_name name)
+  else
+    let ( let* ) = Result.bind in
+    let* run =
+      removed_at Unix.unlink (file_under ~root ~path_of:run_file_of name)
+    in
+    let* env = removed_at Unix.unlink (env_file_under ~root name) in
+    let* dir = removed_at Unix.rmdir (Filename.concat root name) in
+    Ok (run || env || dir)

@@ -10,7 +10,7 @@
 # because a subcommand that works under `dune exec` and not in the image is a
 # subcommand nobody can call.
 #
-# Twenty-five assertions. The first seven, with 6a and 6b, are reached with
+# Twenty-eight assertions. The first seven, with 6a to 6e, are reached with
 # `docker exec` into a container started from the image passed in by the exact
 # command the client produces; 7a, 7b and the eighth to thirteenth, with 9a, 9b, 9c, 11a, 12a, 12b and 13a, are deploys
 # sent through that same container and judged from outside it, by container id;
@@ -37,6 +37,23 @@
 #  6b. its twin on the same job, `arm_cron_run_replaces_own`: with the job's own
 #      last run under the name, a second run exits 0 and its container holds the
 #      name, by an id other than the first's, and the first is gone
+#  6c. a `run` of a job whose secret environment file is not there exits 1,
+#      names the file, and leaves no container under the job's name. Its
+#      affirmative arm is 6, whose job's file is planted in the same container
+#  6d. `unschedule removes a job`: on a crontab and cron root the arm plants in
+#      the container, holding lines an operator wrote outside Bondi's markers (a
+#      blank one, one of whitespace, and a last one with no final newline) and
+#      two jobs inside them, an `unschedule` naming one job exits 0 and answers
+#      that its line and its files went. Read back from the container, that
+#      job's line and directory are gone, the other job's line and files are
+#      there, and the bytes before and after the section are the fixture's, by
+#      `cmp`. Asked as root, which is what the orchestrator that holds a crontab
+#      runs as.
+#  6e. its twin, run first on the same fixture: a name that climbs out of the
+#      cron root and back into the removed job's directory exits 2 naming the
+#      refusal, and the crontab, by `cmp`, and both jobs' files are as planted.
+#      A server that built the path without checking the name would reach the
+#      very directory 6d removes, so "nothing removed" here is the check's doing.
 #   7. a `run` whose severity map routes an alert to an `https` sink completes a
 #      TLS handshake against the system trust store. Opt-in: it is the one
 #      assertion here that reaches a third party's host, so it runs only when
@@ -193,6 +210,12 @@
 #     pulls.
 #   - that a run 6a refuses reaches the orchestrator's log stream or routes an
 #     alert. 6a reads the stderr of the exec that ran it, and sets no alert sink.
+#   - that cron stops firing a job 6d removes. No cron daemon runs in the
+#     container, so the arm asserts the file cron would re-read, not a fire that
+#     did not happen. And 6d plants its crontab in the container the no-cron
+#     command starts, never through the cron container's mounts: those are the
+#     host's own spool and cron root, and the arm would be editing the
+#     operator's crontab.
 #   - that `status` reports the job assertion 6 ran. It does not and cannot:
 #     `status` lists cron jobs from the Bondi section of the crontab, and a job
 #     started by `run` writes no crontab entry. Manufacturing one would mean
@@ -331,6 +354,39 @@ if [ -z "$not_ready" ] || [ "$(printf '%s\n' "$not_ready" | wc -l)" -ne 1 ]; the
     echo "error: could not derive the not-ready exit code from $not_ready_source" >&2
     exit 1
 fi
+# Where a job's secret environment file lives, taken from the single place the
+# directory and the file's name are spelled, for the reason the marker is: a
+# `run` refuses a job whose file is not there, so a file planted at a second
+# spelling of the path would turn every run arm below into a refusal, and the
+# arm that asserts the refusal into one that passes on a path nothing reads.
+# Each extraction is anchored to its definition and must yield one line.
+exec_line_source="$here/../lib/common/cron_exec_line.ml"
+cron_root="$(sed -n 's/^let cron_root = "\(.*\)"$/\1/p' "$exec_line_source")"
+env_file_name="$(sed -n 's/^let env_file_of name = Filename.concat (dir_of name) "\(.*\)"$/\1/p' "$exec_line_source")"
+for derived in "$cron_root" "$env_file_name"; do
+    if [ -z "$derived" ] || [ "$(printf '%s\n' "$derived" | wc -l)" -ne 1 ]; then
+        echo "error: could not derive a job's env file path from $exec_line_source" >&2
+        exit 1
+    fi
+done
+# What 6d plants and reads back: the crontab `unschedule` edits, the markers
+# around Bondi's section, and the line a deploy writes for a job. Each is taken
+# from the single place it is spelled, for the reason the env file's path is: a
+# line spelled here differently from the reader's would be an entry `unschedule`
+# cannot name, and the arm would fail on the fixture rather than on the image.
+crontab_source="$here/../lib/server/crontab.ml"
+section_source="$here/../lib/common/cron_section.ml"
+crontab_path="$(sed -n 's/^let crontab_path = "\(.*\)"$/\1/p' "$crontab_source")"
+begin_marker="$(sed -n 's/^let begin_marker = "\(.*\)"$/\1/p' "$section_source")"
+end_marker="$(sed -n 's/^let end_marker = "\(.*\)"$/\1/p' "$section_source")"
+run_file_name="$(sed -n 's/^let run_file_of name = Filename.concat (dir_of name) "\(.*\)"$/\1/p' "$exec_line_source")"
+exec_marker="$(sed -n 's/^let exec_marker = "\(.*\)"$/\1/p' "$exec_line_source")"
+for derived in "$crontab_path" "$begin_marker" "$end_marker" "$run_file_name" "$exec_marker"; do
+    if [ -z "$derived" ] || [ "$(printf '%s\n' "$derived" | wc -l)" -ne 1 ]; then
+        echo "error: could not derive the crontab's shape from $crontab_source, $section_source and $exec_line_source" >&2
+        exit 1
+    fi
+done
 work="$(mktemp -d)"
 # The two jobs the run arms below start, and the image they start. The names are
 # not arbitrary: `run` removes the previous container *by job name* before
@@ -357,6 +413,15 @@ tls_job="image-gate-alert-tls"
 # deploy arms' names do, because 6a starts a container under it that no job
 # made, and the teardown below removes whatever holds it by name.
 cron_guard_job="image-gate-cron-guard-$$"
+# The job 6c fires with no env file planted. Named after the check for the
+# reason the others are; a run that wrongly started it would leave a container
+# under this name, which the teardown removes.
+no_env_job="image-gate-no-env"
+# The two jobs 6d and 6e plant: one `unschedule` is asked to remove and one it is
+# not. Named after the check for the reason the others are, though neither is
+# ever run: they exist only as crontab lines and files inside `$container`.
+unschedule_gone_job="image-gate-unschedule-gone"
+unschedule_kept_job="image-gate-unschedule-kept"
 run_image="alpine@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b"
 # RFC 2606 reserves this name and IANA operates a live HTTPS site on it. It is
 # the host the HTTP integration bundle's own TLS check posted to, so the arm
@@ -379,6 +444,7 @@ cleanup() {
     docker rm --force "$run_job" > /dev/null 2>&1 || true
     docker rm --force "$tls_job" > /dev/null 2>&1 || true
     docker rm --force "$cron_guard_job" > /dev/null 2>&1 || true
+    docker rm --force "$no_env_job" > /dev/null 2>&1 || true
     # The deploy arms' fixture, which removes only what this run recorded making,
     # so a run its preconditions refused removes nothing. Silenced here: the
     # reporting call is the one after the arms, and this is the backstop for an
@@ -532,6 +598,97 @@ run_subcommand() {
     subcommand_status=0
     docker exec -i "$container" "$binary" "$@" \
         < "$stdin_file" > "$work/stdout" 2> "$work/stderr" || subcommand_status=$?
+}
+
+# `run_subcommand` as root. The orchestrator that holds a crontab is started
+# with `--user root`, and the crontab is root's, of mode 600, so the image's own
+# user cannot read it. Asking as that user would assert a permission refusal
+# rather than what `unschedule` does.
+run_subcommand_as_root() {
+    local stdin_file
+    stdin_file="$1"
+    shift
+    subcommand_status=0
+    docker exec -i --user root "$container" "$binary" "$@" \
+        < "$stdin_file" > "$work/stdout" 2> "$work/stderr" || subcommand_status=$?
+}
+
+# An empty secret environment file for each job named, inside `$container`: a
+# deploy writes one for every job it schedules, and a `run` refuses a job
+# without one. Empty is a job with no secrets, which is what these jobs are.
+# Planted as root because the run arms fire in the container the no-cron command
+# starts, whose user cannot create the directory; the orchestrator that runs
+# jobs in production runs as root and finds the directory bind-mounted. The run
+# itself is execed as the image's user, and reads what this leaves at the
+# default umask.
+plant_env_files() {
+    local job
+    for job in "$@"; do
+        docker exec --user root "$container" sh -c 'mkdir -p "$1" && : > "$1/$2"' plant \
+            "$cron_root/$job" "$env_file_name"
+    done
+}
+
+# 6d's fixture, put into `$container` as root: the crontab at `$crontab_path`,
+# written from the file named, and for each job named a directory under the cron
+# root holding the two files a deploy writes, empty. Only those two, because
+# `unschedule` removes a job's directory by removing those files and then the
+# directory, and anything else in it is something Bondi did not write.
+plant_crontab() {
+    docker exec -i --user root "$container" sh -c 'cat > "$1" && chmod 600 "$1"' plant \
+        "$crontab_path" < "$1"
+}
+
+plant_job_files() {
+    local job
+    for job in "$@"; do
+        docker exec --user root "$container" sh -c 'mkdir -p "$1" && : > "$1/$2" && : > "$1/$3"' plant \
+            "$cron_root/$job" "$run_file_name" "$env_file_name"
+    done
+}
+
+# The crontab as `$container` holds it, into the file named, byte for byte.
+read_back_crontab() {
+    docker exec --user root "$container" cat "$crontab_path" > "$1"
+}
+
+expect_job_files_present() {
+    local what job
+    what="$1"
+    job="$2"
+    if ! docker exec --user root "$container" \
+        test -f "$cron_root/$job/$run_file_name" -a -f "$cron_root/$job/$env_file_name"; then
+        echo "error: $what: $cron_root/$job no longer holds both of its files" >&2
+        show_subcommand
+        return 1
+    fi
+    echo "ok: $what: $cron_root/$job holds both of its files"
+}
+
+expect_job_dir_absent() {
+    local what job
+    what="$1"
+    job="$2"
+    if docker exec --user root "$container" test -e "$cron_root/$job"; then
+        echo "error: $what: $cron_root/$job is still there" >&2
+        show_subcommand
+        return 1
+    fi
+    echo "ok: $what: $cron_root/$job is gone"
+}
+
+# `cmp` of two files, named in what it reports. On a mismatch `cmp` names the
+# first byte that differs.
+expect_same_bytes() {
+    local what actual expected
+    what="$1"
+    actual="$2"
+    expected="$3"
+    if ! cmp -- "$actual" "$expected" >&2; then
+        echo "error: $what: the bytes differ" >&2
+        return 1
+    fi
+    echo "ok: $what: the bytes are the same"
 }
 
 show_subcommand() {
@@ -759,6 +916,11 @@ echo "ok: deploy exited $subcommand_status, not the decode refusal"
 expect_stream_lacks "deploy" stderr 'is not a well-formed bind mount'
 expect_stream_lacks "deploy" stderr 'invalid deploy payload'
 
+# Every job a run arm below fires, except 6c's, whose point is the absence.
+# Planted here and not at the start, so the readiness arms above see the box an
+# orchestrator with no jobs deployed is.
+plant_env_files image-gate-probe "$run_job" "$tls_job" "$cron_guard_job"
+
 echo "==> $image: a well-formed request Bondi cannot carry out"
 cp "$work/unrunnable-run.json" "$work/payload.json"
 run_subcommand "$work/payload.json" run
@@ -767,6 +929,9 @@ expect_code "run" 1
 # asserted to exist rather than transcribed: pinning its wording here would make
 # this check fail on a Docker version that rephrased it.
 expect_stream_nonempty "run" stderr
+# The job's env file is planted, so the failure is the pull's and not the refusal
+# a job without one gets: that refusal exits 1 too.
+expect_stream_lacks "run" stderr 'secret environment file'
 
 echo "==> $image: the run path"
 # The base image is put on the engine here rather than assumed to be there.
@@ -861,10 +1026,107 @@ if docker inspect --format '{{.Id}}' "$first_run_id" > /dev/null 2>&1; then
 fi
 echo "ok: the second run of $run_job removed its predecessor $first_run_id"
 
+echo "==> $image: a run of $no_env_job, whose secret environment file is not there"
+# 6c. The refusal half; 6 above, the same image in the same container with the
+# file planted, is the run that starts.
+printf '{"job": "%s", "image": "%s"}' "$no_env_job" "$run_image" \
+    > "$work/run-no-env.json"
+run_subcommand "$work/run-no-env.json" run
+expect_code "run $no_env_job" 1
+expect_stream_contains "run $no_env_job" stderr \
+    "refusing to run cron job $no_env_job: its secret environment file $cron_root/$no_env_job/$env_file_name is not there"
+if [ -n "$(container_id_of "$no_env_job")" ]; then
+    echo "error: run $no_env_job was refused and still left a container named $no_env_job" >&2
+    show_subcommand
+    exit 1
+fi
+echo "ok: run $no_env_job left no container named $no_env_job"
+
 echo "==> $image: ${#cron_run_arms[@]} cron run arms, on the job $cron_guard_job"
 for arm in "${cron_run_arms[@]}"; do
     "$arm"
 done
+
+echo "==> $image: unschedule removes a job, on a crontab planted in $container"
+# 6d and 6e. The fixture is three pieces kept apart, so the bytes outside the
+# section can be compared on their own: what comes before the begin marker, the
+# section, and what comes after the end marker. The outside pieces hold what a
+# rewrite most easily loses -- a blank line, a line of whitespace, and a last
+# line with no newline after it.
+unschedule_gone_line="0 3 * * * docker exec $orchestrator_name sh -c '$exec_marker$cron_root/$unschedule_gone_job/$run_file_name'"
+unschedule_kept_line="30 4 * * * docker exec $orchestrator_name sh -c '$exec_marker$cron_root/$unschedule_kept_job/$run_file_name'"
+printf '%s\n' '# an operator wrote this line, outside Bondi'"'"'s section' 'MAILTO=""' \
+    '*/5 * * * * /usr/local/bin/hand-job' '' '   ' > "$work/unschedule-before-section"
+printf '\n%s\n%s' '# and these after it  ' '0 5 * * * /usr/local/bin/other-hand-job' \
+    > "$work/unschedule-after-section"
+printf '%s\n' "$begin_marker" "$unschedule_kept_line" "$unschedule_gone_line" "$end_marker" \
+    > "$work/unschedule-section"
+printf '%s\n' "$begin_marker" "$unschedule_kept_line" "$end_marker" \
+    > "$work/unschedule-section-without-gone"
+cat "$work/unschedule-before-section" "$work/unschedule-section" "$work/unschedule-after-section" \
+    > "$work/unschedule-fixture"
+cat "$work/unschedule-before-section" "$work/unschedule-section-without-gone" \
+    "$work/unschedule-after-section" > "$work/unschedule-expected"
+# What the image ships at the crontab's path, put back once both arms are done,
+# so the arms after these find the container as it was started.
+read_back_crontab "$work/crontab-as-found"
+plant_crontab "$work/unschedule-fixture"
+plant_job_files "$unschedule_gone_job" "$unschedule_kept_job"
+
+# 6e first, so it meets the fixture untouched. The name is not a job name, and
+# a server that joined it to the cron root unchecked would arrive at the
+# removed job's own directory.
+unschedule_escape_name="../$(basename "$cron_root")/$unschedule_gone_job"
+printf '{"jobs": ["%s"]}' "$unschedule_escape_name" > "$work/unschedule-escape.json"
+run_subcommand_as_root "$work/unschedule-escape.json" unschedule
+expect_code "unschedule $unschedule_escape_name" 2
+expect_stream_contains "unschedule $unschedule_escape_name" stderr "\"$unschedule_escape_name\""
+expect_stream_contains "unschedule $unschedule_escape_name" stderr 'so nothing was removed'
+read_back_crontab "$work/unschedule-escape-crontab"
+expect_same_bytes "unschedule $unschedule_escape_name: the crontab" \
+    "$work/unschedule-escape-crontab" "$work/unschedule-fixture"
+expect_job_files_present "unschedule $unschedule_escape_name" "$unschedule_gone_job"
+expect_job_files_present "unschedule $unschedule_escape_name" "$unschedule_kept_job"
+
+# 6d, on the same fixture: the refusal above is the absence, and this is the
+# same box removing the job once it is asked by its name.
+printf '{"jobs": ["%s"]}' "$unschedule_gone_job" > "$work/unschedule-gone.json"
+run_subcommand_as_root "$work/unschedule-gone.json" unschedule
+expect_code "unschedule $unschedule_gone_job" 0
+expect_stream_contains "unschedule $unschedule_gone_job" stdout \
+    "{\"removed\":[{\"job\":\"$unschedule_gone_job\",\"line_removed\":true,\"files_removed\":true}]}"
+read_back_crontab "$work/unschedule-crontab"
+if grep -qxF -- "$unschedule_gone_line" "$work/unschedule-crontab"; then
+    echo "error: unschedule $unschedule_gone_job: its line is still in the crontab" >&2
+    show_subcommand
+    exit 1
+fi
+echo "ok: unschedule $unschedule_gone_job: its line is gone from the crontab"
+expect_job_dir_absent "unschedule $unschedule_gone_job" "$unschedule_gone_job"
+if ! grep -qxF -- "$unschedule_kept_line" "$work/unschedule-crontab"; then
+    echo "error: unschedule $unschedule_gone_job: the line of $unschedule_kept_job, which it was not asked about, is gone" >&2
+    show_subcommand
+    exit 1
+fi
+echo "ok: unschedule $unschedule_gone_job: the line of $unschedule_kept_job is still in the crontab"
+expect_job_files_present "unschedule $unschedule_gone_job" "$unschedule_kept_job"
+# The outside pieces, by length from each end. The lengths are bound first so
+# that a failing count stops the script rather than handing `head` an empty one.
+unschedule_before_bytes="$(wc -c < "$work/unschedule-before-section")"
+unschedule_after_bytes="$(wc -c < "$work/unschedule-after-section")"
+head -c "$unschedule_before_bytes" "$work/unschedule-crontab" > "$work/unschedule-crontab-before-section"
+tail -c "$unschedule_after_bytes" "$work/unschedule-crontab" > "$work/unschedule-crontab-after-section"
+expect_same_bytes "unschedule $unschedule_gone_job: the lines before the section" \
+    "$work/unschedule-crontab-before-section" "$work/unschedule-before-section"
+expect_same_bytes "unschedule $unschedule_gone_job: the lines after the section" \
+    "$work/unschedule-crontab-after-section" "$work/unschedule-after-section"
+# And the whole file, which the two ends above cannot see into: the section is
+# the fixture's less the one line, with nothing added, moved or doubled.
+expect_same_bytes "unschedule $unschedule_gone_job: the crontab" \
+    "$work/unschedule-crontab" "$work/unschedule-expected"
+
+plant_crontab "$work/crontab-as-found"
+docker exec --user root "$container" rm -rf "$cron_root/$unschedule_kept_job"
 
 case "$tls_handshake" in
     1 | true | yes | on)

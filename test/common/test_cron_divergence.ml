@@ -101,12 +101,14 @@ let test_an_unread_source_yields_nothing () =
     (Cron_divergence.divergences ~crontab_jobs:(Some [ "backup" ])
        ~payload_jobs:(Some []))
 
-(* A fault an operator cannot act on is worse than no fault at all. One
-   direction closes by deploying the service, so the remedy says so. The other
-   has no command that clears it: nothing converges the section, and the only
-   lever that exists removes the whole of it. Its remedy therefore names the
-   file to open by hand, and must not name the deploy -- a reader who tries it
-   watches the stale line survive and learns the report is wrong. *)
+(* A fault an operator cannot act on is worse than no fault at all, and so is
+   one that sends them to the wrong command. The two directions close by
+   different commands. Files under no line close by deploying the service. A
+   line whose files are gone closes one of two ways, depending on whether
+   bondi.yaml still declares the job for that server. If it does not, setup
+   removes the line. If it does, a deploy writes the files again. The box cannot
+   tell which case it is in, so the sentence names both and says which is which.
+   The sentence it replaced sent the operator to edit the crontab by hand. *)
 let test_each_direction_names_what_closes_it () =
   let closes_by_deploying =
     Cron_divergence.remedy ~crontab_path ~payload_dir
@@ -119,20 +121,24 @@ let test_each_direction_names_what_closes_it () =
        closes_by_deploying);
   check bool "and names the payload directory it was handed" true
     (Bondi_common.String_utils.contains ~needle:payload_dir closes_by_deploying);
-  let cleared_by_hand =
+  let line_without_files =
     Cron_divergence.remedy ~crontab_path ~payload_dir
       (Cron_divergence.Line_without_files { job = "backup" })
   in
-  check bool "the unfixable direction names the job" true
-    (Bondi_common.String_utils.contains ~needle:"backup" cleared_by_hand);
-  check bool "and names the file to open" true
-    (Bondi_common.String_utils.contains ~needle:crontab_path cleared_by_hand);
+  let says needle =
+    Bondi_common.String_utils.contains ~needle line_without_files
+  in
+  check bool "the other direction names the job" true (says "backup");
+  check bool "and names the crontab the section is in" true (says crontab_path);
   check bool "and names the payload directory it was handed" true
-    (Bondi_common.String_utils.contains ~needle:payload_dir cleared_by_hand);
-  check bool "and says no command clears it" true
-    (Bondi_common.String_utils.contains ~needle:"no command" cleared_by_hand);
-  check bool "and names no deploy, which would not clear it" false
-    (Bondi_common.String_utils.contains ~needle:"bondi deploy" cleared_by_hand)
+    (says payload_dir);
+  check bool "and names setup, for a job bondi.yaml no longer declares" true
+    (says "no longer declares backup" && says "bondi setup");
+  check bool "and names the deploy that writes a declared job's files again"
+    true
+    (says "bondi deploy of backup");
+  check bool "and never says there is no command for it" false
+    (says "no command")
 
 let () =
   run "Cron divergence"
@@ -152,9 +158,7 @@ let () =
         ] );
       ( "what closes a divergence",
         [
-          test_case
-            "each direction names what closes it, and the direction with no \
-             command says so"
-            `Quick test_each_direction_names_what_closes_it;
+          test_case "each direction names the command that closes it" `Quick
+            test_each_direction_names_what_closes_it;
         ] );
     ]

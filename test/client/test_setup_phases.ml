@@ -22,6 +22,7 @@ let phase_string = function
   | Setup_phases.Cron_curl -> "Cron_curl"
   | Setup_phases.Acme -> "Acme"
   | Setup_phases.Orchestrator -> "Orchestrator"
+  | Setup_phases.Cron_removal -> "Cron_removal"
   | Setup_phases.Alloy -> "Alloy"
   | Setup_phases.Managed -> "Managed"
 
@@ -66,9 +67,11 @@ let test_phase_of_each_action_is_named () =
       ( Setup.CheckOrchestratorImage { kept = []; replacement = [] },
         "Orchestrator" );
       (Setup.StopOrchestrator, "Orchestrator");
+      (Setup.UnscheduleCronJobs { jobs = [ "old" ] }, "Cron_removal");
       (Setup.RemoveOrchestrator, "Orchestrator");
       (run_server, "Orchestrator");
-      (Setup.AwaitOrchestratorReady, "Orchestrator");
+      (Setup.AwaitOrchestratorRunning, "Orchestrator");
+      (Setup.CheckOrchestratorReady, "Orchestrator");
       (Setup.EnsureJournalStorage, "Alloy");
       (Setup.EnsureAlloyState, "Alloy");
       (Setup.PullAlloy, "Alloy");
@@ -190,6 +193,29 @@ let test_failure_message_names_the_failing_phase_and_the_skipped_ones () =
     (contains ~needle:"10.0.0.1" last);
   check bool "claims no skipped phase" false
     (contains ~needle:"did not run" last)
+
+(* A run that stops in the orchestrator phase never reaches the removal of the
+   jobs the operator confirmed, and the report has to say so: an operator who
+   answered yes and reads only "alloy" and "managed containers" would take the
+   jobs to be gone. Phases are passed directly because the plan that maps an
+   action onto this one is the setup command's. *)
+let test_cron_removal_phase_unfinished () =
+  let remaining =
+    [ Setup_phases.Cron_removal; Setup_phases.Alloy; Setup_phases.Managed ]
+  in
+  check (list string) "the removal is among the phases that did not run"
+    [ "Cron_removal"; "Alloy"; "Managed" ]
+    (List.map phase_string
+       (Setup_phases.unfinished_phases ~failed:Setup_phases.Orchestrator
+          ~remaining));
+  let message =
+    Setup_phases.failure_message ~server:"10.0.0.1"
+      ~failed:Setup_phases.Orchestrator ~remaining ~reason:"readiness timed out"
+  in
+  check bool "the report names it" true
+    (contains
+       ~needle:"did not run: cron job removal, alloy, managed containers."
+       message)
 
 (* ------------------------------------------------------------------------- *)
 (* What a run says it corrected                                              *)
@@ -418,6 +444,8 @@ let tests =
       test_unfinished_phases_is_empty_when_the_last_action_fails;
     test_case "the report names the failing and the skipped phases" `Quick
       test_failure_message_names_the_failing_phase_and_the_skipped_ones;
+    test_case "a failure before the cron removal reports it unrun" `Quick
+      test_cron_removal_phase_unfinished;
   ]
 
 let () =

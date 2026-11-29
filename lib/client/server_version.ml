@@ -13,7 +13,7 @@
 
    Keeping it correct is the release recipe's job, not a future reader's: the
    justfile refuses to publish a tag that orders below the highest floor, which
-   is the proxy-less floor further down and sits above this one, so a release
+   is the unschedule floor further down and sits above this one, so a release
    numbered beneath it fails once at the release instead of refusing every cron
    deploy in the estate.
 
@@ -73,32 +73,49 @@ let ordering_of_version version =
 let ordering_reaches ~floor_major ~floor_minor (major, minor) =
   major > floor_major || (major = floor_major && minor >= floor_minor)
 
+(* Where the version a gate is decided against came from, which the refusal
+   must say truthfully: a version read from the box is what the server is
+   running, while one the manifest asks for is only what bondi.yaml asks for. *)
+type reading = Running | Asked_for
+
 (* The one shape every floor's refusal takes. [because] names what the command
    does that needs the floor; [unreadable_note] is any extra said only when the
    version could not be read (None for none); [consequence] is what an older
-   server does; [retry] ends the advice. Only these vary, so the three wordings
-   cannot drift apart. *)
-let gate ~floor_major ~floor_minor ~minimum ~because ~unreadable_note
-    ~consequence ~retry version =
+   server does; [retry] ends the advice; [reading] says where [version] came
+   from. Only these vary, so the wordings cannot drift apart. *)
+let gate ?(reading = Running) ~floor_major ~floor_minor ~minimum ~because
+    ~unreadable_note ~consequence ~retry version =
   match ordering_of_version version with
   | None ->
       let unreadable_note = Option.value unreadable_note ~default:"" in
+      let origin, source =
+        match reading with
+        | Running ->
+            ("an orchestrator version from the server", "The server is running")
+        | Asked_for ->
+            ("a version from bondi_server.version", "bondi.yaml asks for")
+      in
       Error
         (Printf.sprintf
-           "could not read an orchestrator version from the server; \
-            bondi-server %s or later is required, because %s%s. The server is \
-            running: %s. Set bondi_server.version in bondi.yaml to %s or \
+           "could not read %s; bondi-server %s or later is required, because \
+            %s%s. %s: %s. Set bondi_server.version in bondi.yaml to %s or \
             later, run bondi setup, then %s."
-           minimum because unreadable_note (String.trim version) minimum retry)
+           origin minimum because unreadable_note source (String.trim version)
+           minimum retry)
   | Some ordering ->
       if ordering_reaches ~floor_major ~floor_minor ordering then Ok ()
       else
+        let lead =
+          match reading with
+          | Running -> "the server is running"
+          | Asked_for -> "bondi.yaml asks for"
+        in
         Error
           (Printf.sprintf
-             "the server is running bondi-server %s, but %s, which requires %s \
-              or later. %s Set bondi_server.version in bondi.yaml to %s or \
-              later, run bondi setup, then %s."
-             version because minimum consequence minimum retry)
+             "%s bondi-server %s, but %s, which requires %s or later. %s Set \
+              bondi_server.version in bondi.yaml to %s or later, run bondi \
+              setup, then %s."
+             lead version because minimum consequence minimum retry)
 
 let writes_exec_lines version =
   gate ~floor_major:minimum_major ~floor_minor:minimum_minor
@@ -190,16 +207,14 @@ let captures_cron_to_journald version =
        longer reads, so every cron line would be lost without an error."
     ~retry:"check it with bondi status" version
 
-(* The fifth floor, and the highest: the first release whose server deploys a
-   service with no traefik: block, under simple, with no Traefik labels. An
-   older server pulls the image and then refuses to build a container it cannot
-   label, so the deploy fails after the box has done work, naming a field
-   rather than the release that fixes it.
+(* The fifth floor: the first release whose server deploys a service with no
+   traefik: block, under simple, with no Traefik labels. An older server pulls
+   the image and then refuses to build a container it cannot label, so the
+   deploy fails after the box has done work, naming a field rather than the
+   release that fixes it.
 
-   The release that carries it clears every lower floor by construction, so
-   this is the floor the release recipe reads. The pair is held separately from
-   the string for the same reason the pairs above are, and the patch is not read
-   because this floor's patch is 0. *)
+   The pair is held separately from the string for the same reason the pairs
+   above are, and the patch is not read because this floor's patch is 0. *)
 let proxyless_major = 0
 let proxyless_minor = 32
 let minimum_for_proxyless_service = "0.32.0"
@@ -213,3 +228,31 @@ let deploys_proxyless_service version =
       "An older server pulls the image and then fails, because it cannot run a \
        service without Traefik labels."
     ~retry:"deploy again" version
+
+(* The sixth floor, and the highest: the first release whose server carries
+   [bondi-server unschedule], which takes a job's crontab line and files off the
+   box. An older server has no such subcommand and refuses it as a mistyped
+   command, so nothing is removed and the job keeps firing; the refusal names a
+   command rather than the release that has it.
+
+   It is setup that asks, after it has converged the orchestrator to
+   bondi_server.version, so the version this is decided against is that one.
+   The release that carries it clears every lower floor by construction, so
+   this is the floor the release recipe reads. The pair is held separately from
+   the string for the same reason the pairs above are, and the patch is not read
+   because this floor's patch is 0. *)
+let unschedule_major = 0
+let unschedule_minor = 33
+let minimum_for_unschedule = "0.33.0"
+
+let removes_cron_jobs version =
+  gate ~reading:Asked_for ~floor_major:unschedule_major
+    ~floor_minor:unschedule_minor ~minimum:minimum_for_unschedule
+    ~because:
+      "setup removes the cron jobs bondi.yaml no longer declares by running \
+       'bondi-server unschedule' inside the orchestrator"
+    ~unreadable_note:(Some ", which only a server from that release has")
+    ~consequence:
+      "An older server has no such subcommand and refuses it, so the jobs \
+       would stay on the box and keep firing."
+    ~retry:"confirm the removal it lists" version

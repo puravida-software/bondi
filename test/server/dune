@@ -29,7 +29,8 @@
   test_workload_host_config
   test_image_cleanup
   test_pull_stream
-  test_proxy)
+  test_proxy
+  test_unschedule)
  (modules
   test_env
   test_simple_plan
@@ -53,7 +54,8 @@
   test_workload_host_config
   test_image_cleanup
   test_pull_stream
-  test_proxy)
+  test_proxy
+  test_unschedule)
  (deps
   (glob_files fixtures/*.ndjson)
   (glob_files fixtures/image_inspect/*.json))

@@ -6,11 +6,15 @@
     worded in would otherwise have no signature of its own to be documented and
     held to. Tests read it here, and the command builds its values here.
 
-    Every value below is a fact about Bondi's own containers, files and network.
-    Nothing here takes a value read out of a [bondi.yaml] except a managed
-    container's name and the version the manifest asks of the orchestrator. The
-    version it ran at is the box's own answer, flattened by {!Host_answer}. No
-    secret and no other declared value can reach the line it renders. *)
+    Every value below is a fact about Bondi's own containers, files, network and
+    cron jobs. Nothing here takes a value read out of a [bondi.yaml] except a
+    managed container's name and the version the manifest asks of the
+    orchestrator. The version it ran at is the box's own answer, flattened by
+    {!Host_answer}. The one value read off the box rather than the manifest is a
+    removed cron job's name, taken from the box's Bondi crontab section and
+    reported only when it is a name some valid job produces; the rest of that
+    line never reaches here. No secret and no other declared value can reach the
+    line it renders. *)
 
 (** Why a container that existed was replaced rather than kept. A version move
     is not among them: only the orchestrator is versioned, and it has
@@ -89,6 +93,17 @@ type change =
   | Corrected of corrected_site
       (** A value this run read back at the site differed from Bondi's, and this
           run corrected it. *)
+  | Cron_job_removed of string
+      (** This run removed the named job's line from the box's Bondi crontab
+          section, once the operator confirmed it. Nothing recreates a job, so
+          {!settled} never folds this into a later change. The job's files went
+          with it. *)
+  | Cron_job_line_removed of string
+      (** As {!Cron_job_removed}, for a job the box held no files for: its line
+          came out and there was nothing else to take. *)
+  | Cron_job_files_removed of string
+      (** The named job's run or secrets files were on the box and this run
+          removed them, though its crontab line was already gone. *)
 
 val of_correction : Setup_phases.correction -> change option
 (** The change a line of the correction account stands for.

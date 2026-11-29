@@ -1,0 +1,3 @@
+(test
+ (name test_section_naming)
+ (libraries alcotest bondi.client bondi.common bondi.server test_helpers))

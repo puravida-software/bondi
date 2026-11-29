@@ -85,13 +85,13 @@ val remedy : crontab_path:string -> payload_dir:string -> t -> string
     The two directions do not close the same way, and the asymmetry is the
     reason this function exists at all. A job whose files are present and whose
     line is missing is written by an ordinary deploy of that service, so the
-    sentence names it. A line whose files are gone has no command that clears
-    it: the writer merges rather than replaces, deliberately, so that a job it
-    was not told about keeps its line -- which means a deploy of any other
-    service preserves the stale entry, and so does removing the job from the
-    configuration, because a job nobody names is exactly the case that carve-out
-    protects. The only lever that removes it removes the whole section with it.
-    So that sentence says plainly that no command clears it and names the file
-    to open instead. Naming a command that would not work is worse than naming
-    none: an operator runs it, watches the line survive, and stops believing the
-    report. *)
+    sentence names it. A line whose files are gone closes one of two ways, and
+    which one depends on the configuration, not on the box. Deploy merges rather
+    than replaces, so a job it was not told about keeps its line. If bondi.yaml
+    no longer declares the job for that server, that line is what [bondi setup]
+    removes, after an operator at a terminal confirms it. If bondi.yaml still
+    declares it, a deploy of the job writes its files again. Neither source on
+    the box says which case it is, so the sentence names both and says which is
+    which. Naming a command that would not work is worse than naming none: an
+    operator runs it, watches the line survive, and stops believing the report.
+*)

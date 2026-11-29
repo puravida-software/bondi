@@ -198,9 +198,174 @@ let test_write_run_file_refuses_unsafe_name () =
       check bool "carries no payload" false
         (Bondi_common.String_utils.contains ~needle:"deadbeef" msg)
 
-let test_read_absent_is_empty () =
-  check pairs "an absent file is not an error" []
-    (Cron_secrets.read_env_file "definitely-not-a-real-job-xyz")
+(* --- A job's files under a root of the test's own --- *)
+
+(* Depth two is all a fixture here makes: the root, one directory per job, and
+   the files in it. *)
+let rec remove_tree path =
+  match Sys.is_directory path with
+  | exception Sys_error _ -> ()
+  | false -> Sys.remove path
+  | true ->
+      Array.iter
+        (fun entry -> remove_tree (Filename.concat path entry))
+        (Sys.readdir path);
+      Unix.rmdir path
+
+(* [base] holds [root], so a name that escapes [root] by one [..] lands in a
+   directory the test owns and can plant a file in. *)
+let with_root body =
+  let base = Filename.temp_file "bondi-cron-secrets" "" in
+  Sys.remove base;
+  Unix.mkdir base 0o700;
+  Fun.protect
+    ~finally:(fun () -> remove_tree base)
+    (fun () ->
+      let root = Filename.concat base "cron" in
+      Unix.mkdir root 0o700;
+      body ~base ~root)
+
+let plant ~dir files =
+  if not (Sys.file_exists dir) then Unix.mkdir dir 0o700;
+  List.iter
+    (fun (name, contents) ->
+      Out_channel.with_open_bin (Filename.concat dir name) (fun oc ->
+          Out_channel.output_string oc contents))
+    files
+
+let both_files = [ ("run.json", {|{"job":"x"}|}); ("env", "TOKEN=s3cr3t\n") ]
+let removal = result bool string
+let exists = Sys.file_exists
+
+let test_remove_job_files_removes_dir () =
+  with_root @@ fun ~base:_ ~root ->
+  let dir = Filename.concat root "nightly" in
+  let sibling = Filename.concat root "hourly" in
+  plant ~dir both_files;
+  plant ~dir:sibling both_files;
+  check removal "something was there" (Ok true)
+    (Cron_secrets.remove_job_files ~root "nightly");
+  check bool "the run file is gone" false
+    (exists (Filename.concat dir "run.json"));
+  check bool "the env file is gone" false (exists (Filename.concat dir "env"));
+  check bool "the directory is gone" false (exists dir);
+  check bool "the sibling's run file survives" true
+    (exists (Filename.concat sibling "run.json"));
+  check bool "the sibling's env file survives" true
+    (exists (Filename.concat sibling "env"))
+
+(* Absent, then the same root once the job's files are there: the [Ok false]
+   is the directory's absence and not a function that never removes. *)
+let test_remove_job_files_absent () =
+  with_root @@ fun ~base:_ ~root ->
+  check removal "nothing was there" (Ok false)
+    (Cron_secrets.remove_job_files ~root "nightly");
+  plant ~dir:(Filename.concat root "nightly") both_files;
+  check removal "the same name, once it holds files" (Ok true)
+    (Cron_secrets.remove_job_files ~root "nightly")
+
+(* An unlink that fails for a reason other than absence is an [Error] naming
+   the path, and the files stay. Root bypasses directory permissions, so the
+   case is skipped there rather than passing for the wrong reason. *)
+let test_remove_job_files_unlink_denied () =
+  if Unix.geteuid () = 0 then ()
+  else
+    with_root @@ fun ~base:_ ~root ->
+    let dir = Filename.concat root "nightly" in
+    plant ~dir both_files;
+    Unix.chmod dir 0o500;
+    Fun.protect
+      ~finally:(fun () -> Unix.chmod dir 0o700)
+      (fun () ->
+        match Cron_secrets.remove_job_files ~root "nightly" with
+        | Ok answer -> failf "a denied unlink answered Ok %b" answer
+        | Error msg ->
+            check bool "the error names the run file" true
+              (Bondi_common.String_utils.contains ~needle:"run.json" msg);
+            check bool "the run file survives" true
+              (exists (Filename.concat dir "run.json")))
+
+(* Each unsafe name has a file planted where it would lead, and each survives.
+   The affirmative arm is a safe name on the same root, whose files go. *)
+let test_remove_job_files_unsafe_name () =
+  with_root @@ fun ~base ~root ->
+  let escaped = Filename.concat base "x" in
+  let hidden = Filename.concat root ".x" in
+  plant ~dir:escaped both_files;
+  plant ~dir:hidden both_files;
+  List.iter
+    (fun (name, dir) ->
+      (match Cron_secrets.remove_job_files ~root name with
+      | Ok answer -> failf "%S must be refused, and answered Ok %b" name answer
+      | Error msg ->
+          check bool
+            (name ^ " is refused as unsafe")
+            true
+            (Bondi_common.String_utils.contains ~needle:"unsafe" msg));
+      check bool
+        (name ^ ": the planted run file survives")
+        true
+        (exists (Filename.concat dir "run.json"));
+      check bool
+        (name ^ ": the planted env file survives")
+        true
+        (exists (Filename.concat dir "env")))
+    [ ("../x", escaped); (".x", hidden) ];
+  plant ~dir:(Filename.concat root "x") both_files;
+  check removal "a safe name on the same root is removed" (Ok true)
+    (Cron_secrets.remove_job_files ~root "x");
+  check bool "and its run file is gone" false
+    (exists (Filename.concat (Filename.concat root "x") "run.json"))
+
+let env_file =
+  testable
+    (fun ppf -> function
+      | Cron_secrets.Absent -> Format.fprintf ppf "Absent"
+      | Cron_secrets.Present entries ->
+          Format.fprintf ppf "Present [%s]"
+            (String.concat "," (List.map (fun (k, v) -> k ^ "=" ^ v) entries)))
+    ( = )
+
+let read = result env_file string
+
+(* A missing file and an empty one are different answers: the first refuses a
+   run and the second is a job with no secrets. A path that is there and will
+   not read is neither. *)
+let test_read_env_file_absent () =
+  with_root @@ fun ~base:_ ~root ->
+  check read "a missing directory is Absent" (Ok Cron_secrets.Absent)
+    (Cron_secrets.read_env_file ~root "nightly");
+  let dir = Filename.concat root "nightly" in
+  plant ~dir [ ("run.json", "{}") ];
+  check read "a directory without the file is Absent" (Ok Cron_secrets.Absent)
+    (Cron_secrets.read_env_file ~root "nightly");
+  plant ~dir [ ("env", "") ];
+  check read "an empty file is present and holds nothing"
+    (Ok (Cron_secrets.Present []))
+    (Cron_secrets.read_env_file ~root "nightly");
+  plant ~dir [ ("env", "TOKEN=s3cr3t\n") ];
+  check read "a file with a secret is present and holds it"
+    (Ok (Cron_secrets.Present [ ("TOKEN", "s3cr3t") ]))
+    (Cron_secrets.read_env_file ~root "nightly");
+  (* A directory where the file should be opens and does not read, as root
+     and as anyone else, which a mode-000 file would not. *)
+  let hourly = Filename.concat root "hourly" in
+  plant ~dir:hourly [];
+  Unix.mkdir (Filename.concat hourly "env") 0o700;
+  (match Cron_secrets.read_env_file ~root "hourly" with
+  | Error msg ->
+      check bool "the error names the path" true
+        (Bondi_common.String_utils.contains
+           ~needle:(Cron_secrets.env_file_under ~root "hourly")
+           msg)
+  | Ok answer ->
+      failf "an unreadable path must be an error, not %a" (pp env_file) answer);
+  match Cron_secrets.read_env_file ~root "../cron/nightly" with
+  | Error msg ->
+      check bool "an unsafe name is refused" true
+        (Bondi_common.String_utils.contains ~needle:"unsafe" msg)
+  | Ok answer ->
+      failf "an unsafe name must be refused, not %a" (pp env_file) answer
 
 let () =
   run "cron_secrets"
@@ -235,6 +400,18 @@ let () =
             test_run_file_is_env_sibling;
           test_case "write refuses an unsafe name for the run file" `Quick
             test_write_run_file_refuses_unsafe_name;
-          test_case "read absent" `Quick test_read_absent_is_empty;
+        ] );
+      ( "job files on disk",
+        [
+          test_case "remove takes both files and the directory" `Quick
+            test_remove_job_files_removes_dir;
+          test_case "remove of an absent job answers false" `Quick
+            test_remove_job_files_absent;
+          test_case "remove_job_files reports a denied unlink" `Quick
+            test_remove_job_files_unlink_denied;
+          test_case "remove refuses an unsafe name before any I/O" `Quick
+            test_remove_job_files_unsafe_name;
+          test_case "read tells missing from empty from unreadable" `Quick
+            test_read_env_file_absent;
         ] );
     ]

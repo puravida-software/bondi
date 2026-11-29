@@ -210,10 +210,11 @@ val cron_divergence_report :
     Asked only when this server has cron jobs to write, which is why the readers
     are parameters rather than something called ahead of the decision: a
     service-only deploy neither consults the box nor pays for the round trips.
-    That scope is a stated limit — a job withdrawn from bondi.yaml leaves its
-    files behind and no deploy that sends no cron jobs can see them;
-    [bondi status] reads both sources unconditionally and is where that is
-    caught.
+    That scope is deliberate. A deploy that sends no cron jobs reads neither
+    source, so it cannot see a job withdrawn from bondi.yaml. [bondi setup]
+    reads both on every run and removes such a job, line and files, once an
+    operator at a terminal confirms it. [bondi status] reads both too, and
+    reports what it finds.
 
     It answers lines and never a verdict. A divergence changes no exit code and
     stops no deploy: refusing would block the very command that repairs it, and

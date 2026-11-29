@@ -57,7 +57,10 @@ let read_crontab () : (string, string) result =
     Ok contents
   with
   | Sys_error _ -> Ok ""
-  | exn -> Error (Printexc.to_string exn)
+  (* The one other exception the read raises: a file shorter than the length
+     it reported. Anything else -- a cancellation, a runtime fault -- is not a
+     crontab that could not be read, and is left to propagate. *)
+  | End_of_file as exn -> Error (Printexc.to_string exn)
 
 (* The legacy [curl -d '<json>'] line's readers are
    Bondi_common.Cron_legacy_line's, not a second copy of them. The client reads
@@ -122,36 +125,86 @@ let generate_bondi_entries cron_jobs =
   (bondi_begin_marker :: List.map entry_of_cron_job cron_jobs)
   @ [ bondi_end_marker ]
 
-let write_crontab contents : (unit, string) result =
+(* The orchestrator bind-mounts the spool DIRECTORY, so a rename inside it is a
+   rename on the host's own spool and cron sees a whole file or the old one.
+   The write goes to a temporary file in that directory, mode 600 from the
+   moment it exists, and is renamed over the crontab: truncating in place left a
+   window in which cron could read a half-written crontab, and a failed write
+   left one behind. A failure removes the temporary file.
+
+   Narrowed to what a write raises: [Sys_error] from the output or the close,
+   and [Unix_error] from the open and the rename. A catch-all here would answer
+   a cancellation or an [Out_of_memory] with "the crontab could not be
+   written", and the process would carry on as if that were routine. *)
+let write_crontab_at path contents : (unit, string) result =
+  let temp =
+    Filename.concat (Filename.dirname path)
+      (Printf.sprintf ".%s.bondi-%d.tmp" (Filename.basename path)
+         (Unix.getpid ()))
+  in
   try
-    let oc = open_out crontab_path in
+    let fd =
+      Unix.openfile temp [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] 0o600
+    in
+    let oc = Unix.out_channel_of_descr fd in
     Fun.protect
-      ~finally:(fun () -> close_out oc)
+      ~finally:(fun () -> close_out_noerr oc)
       (fun () ->
         output_string oc contents;
-        Ok ())
-  with
-  | exn -> Error (Printexc.to_string exn)
-
-let chmod path mode : (unit, string) result =
-  try
-    Unix.chmod path mode;
+        flush oc);
+    Unix.rename temp path;
     Ok ()
   with
+  | (Sys_error _ | Fun.Finally_raised (Sys_error _)) as exn ->
+      (try Unix.unlink temp with
+      | Unix.Unix_error _ -> ());
+      Error (Printexc.to_string exn)
   | Unix.Unix_error (e, _, _) ->
-      Error (Printf.sprintf "chmod %s: %s" path (Unix.error_message e))
+      (try Unix.unlink temp with
+      | Unix.Unix_error _ -> ());
+      Error (Printf.sprintf "write %s: %s" path (Unix.error_message e))
+
+(* Both writers, [upsert] and [remove_entries], read the crontab, change the
+   lines and write it back, so two of them at once would each write from a read
+   the other had already outdated. They take this advisory lock around the whole
+   read-modify-write. The lock file lives in the temporary directory, not the
+   spool: cron reads every file in the spool as some user's crontab. Both
+   writers run in the orchestrator container, so its temporary directory is the
+   one place they share. *)
+let lock_path =
+  Filename.concat (Filename.get_temp_dir_name ()) "bondi-crontab.lock"
+
+let with_crontab_lock (f : unit -> (_, string) result) : (_, string) result =
+  match Unix.openfile lock_path [ Unix.O_WRONLY; Unix.O_CREAT ] 0o600 with
+  | exception Unix.Unix_error (e, _, _) ->
+      Error
+        (Printf.sprintf "could not open the crontab lock %s: %s" lock_path
+           (Unix.error_message e))
+  | fd ->
+      Fun.protect
+        ~finally:(fun () -> Unix.close fd)
+        (fun () ->
+          match Unix.lockf fd Unix.F_LOCK 0 with
+          | exception Unix.Unix_error (e, _, _) ->
+              Error
+                (Printf.sprintf "could not lock %s: %s" lock_path
+                   (Unix.error_message e))
+          | () -> f ())
+
+let write_crontab contents = write_crontab_at crontab_path contents
 
 (* Touch the spool directory so cron detects the change. Cron checks directory mtime,
    not file mtime; modifying a file in place does not update the directory. *)
-let touch_spool_dir () : (unit, string) result =
+let touch_dir dir : (unit, string) result =
   try
     let now = Unix.time () in
-    Unix.utimes crontab_spool_dir now now;
+    Unix.utimes dir now now;
     Ok ()
   with
   | Unix.Unix_error (e, _, _) ->
-      Error
-        (Printf.sprintf "touch %s: %s" crontab_spool_dir (Unix.error_message e))
+      Error (Printf.sprintf "touch %s: %s" dir (Unix.error_message e))
+
+let touch_spool_dir () = touch_dir crontab_spool_dir
 
 (* An entry inside the section, as the merge can address it. A closed variant
    rather than a [string option] beside the line: the merge has to answer for
@@ -312,13 +365,13 @@ let merge_bondi_section (cron_jobs : Strategy.Simple.cron_job list option)
 
 let upsert (cron_jobs : Strategy.Simple.cron_job list option) :
     (unit, string) result =
-  let* current = read_crontab () in
-  let lines = String.split_on_char '\n' current in
-  let* merged = merge_bondi_section cron_jobs lines in
-  let contents = string_of_lines merged in
-  let* () = write_crontab contents in
-  let* () = chmod crontab_path 0o600 in
-  touch_spool_dir ()
+  with_crontab_lock (fun () ->
+      let* current = read_crontab () in
+      let lines = String.split_on_char '\n' current in
+      let* merged = merge_bondi_section cron_jobs lines in
+      let contents = string_of_lines merged in
+      let* () = write_crontab contents in
+      touch_spool_dir ())
 
 (* The two shapes a line inside the section can have, plus the answer for one
    that is neither. A closed variant rather than nested options: when the
@@ -484,3 +537,86 @@ let list_scheduled_jobs () : (listed_job list, string) result =
   let* contents = read_crontab () in
   let lines = String.split_on_char '\n' contents in
   parse_listed_jobs ~read_file:read_job_file lines
+
+(* Where a removal's walk stands: between sections, or inside one. *)
+type place = Outside | Inside
+
+let flip = function
+  | Outside -> Inside
+  | Inside -> Outside
+
+(* The splice walks the lines itself rather than rebuilding them from
+   Cron_section's split. The split holds the markers trimmed of how they were
+   written, and it gathers the lines between two sections into [after], so a
+   file rebuilt from it changes bytes the removal never meant to touch. What the
+   walk does take from that module is everything that decides where a section
+   is: split_lines refuses the file first, so the markers the walk toggles at
+   are known to alternate, and is_marker_line is the recogniser split_lines
+   itself uses. Whether a line names a job is entry_of_section_line's answer,
+   the same one the merge addresses entries by.
+
+   A line is dropped only inside a section, only when it is an entry, and only
+   when that entry's name is one of [names]. Every other line is passed through
+   as the very string it arrived as. *)
+let remove_from_bondi_section ~(jobs : string list) (lines : string list) :
+    (string list * string list, string) result =
+  match Bondi_common.Cron_section.split_lines lines with
+  | Error malformation -> Error (refusal_of_malformation malformation)
+  | Ok _ ->
+      let named_for_removal line =
+        match entry_of_section_line line with
+        | Some (Named { name; _ }) when List.exists (String.equal name) jobs ->
+            Some name
+        | Some (Named _)
+        | Some (Anonymous _)
+        | None ->
+            None
+      in
+      let note name dropped =
+        if List.exists (String.equal name) dropped then dropped
+        else name :: dropped
+      in
+      let rec walk place kept dropped = function
+        | [] -> (List.rev kept, List.rev dropped)
+        | line :: rest -> (
+            match
+              ( Bondi_common.Cron_section.is_marker_line line,
+                place,
+                named_for_removal line )
+            with
+            | true, (Outside | Inside), (Some _ | None) ->
+                walk (flip place) (line :: kept) dropped rest
+            | false, Inside, Some name ->
+                walk place kept (note name dropped) rest
+            | false, Inside, None
+            | false, Outside, (Some _ | None) ->
+                walk place (line :: kept) dropped rest)
+      in
+      Ok (walk Outside [] [] lines)
+
+(* Read with read_crontab_at, not read_crontab: a removal told "nothing is
+   there" by a crontab it could not open would answer that it removed nothing,
+   which a caller cannot tell from a box that never held the job.
+
+   The lines are joined back with String.concat alone, the exact inverse of the
+   split_on_char that cut them. string_of_lines appends a newline, which is
+   right for a crontab the merge rebuilds and wrong here: a file that ended in a
+   newline would gain a second one, and a file that did not would gain one. *)
+let remove_entries ~crontab_path ~spool_dir (names : string list) :
+    (string list, string) result =
+  with_crontab_lock (fun () ->
+      match read_crontab_at crontab_path with
+      | None ->
+          Error
+            (Printf.sprintf "the crontab at %s could not be read" crontab_path)
+      | Some contents -> (
+          let lines = String.split_on_char '\n' contents in
+          let* kept, removed = remove_from_bondi_section ~jobs:names lines in
+          match removed with
+          | [] -> Ok []
+          | _ :: _ ->
+              let* () =
+                write_crontab_at crontab_path (String.concat "\n" kept)
+              in
+              let* () = touch_dir spool_dir in
+              Ok removed))

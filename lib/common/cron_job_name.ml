@@ -77,7 +77,7 @@ let refusal = function
 
 let is_safe_path_name = Managed_container.is_valid_name
 
-let unsafe_path_refusal names =
+let unsafe_path_statement names =
   match List.filter (fun name -> not (is_safe_path_name name)) names with
   | [] -> None
   | offenders ->
@@ -85,5 +85,10 @@ let unsafe_path_refusal names =
         (Printf.sprintf
            "cron job names must be safe to place in a file path (%s). A name \
             must begin with a letter or a digit and may hold only letters, \
-            digits, '.', '_' and '-': rename these jobs in bondi.yaml"
+            digits, '.', '_' and '-'"
            (String.concat ", " (List.map (Printf.sprintf "%S") offenders)))
+
+let unsafe_path_refusal names =
+  Option.map
+    (fun statement -> statement ^ ": rename these jobs in bondi.yaml")
+    (unsafe_path_statement names)

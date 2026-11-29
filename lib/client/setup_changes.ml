@@ -34,6 +34,9 @@ type change =
   | Managed_removed of string
   | Managed_stopped of string
   | Corrected of corrected_site
+  | Cron_job_removed of string
+  | Cron_job_line_removed of string
+  | Cron_job_files_removed of string
 
 let of_correction correction =
   match Setup_phases.corrected_site correction with
@@ -93,6 +96,12 @@ let item = function
   | Managed_removed name -> name ^ " removed"
   | Managed_stopped name -> name ^ " stopped"
   | Corrected site -> corrected_item site
+  | Cron_job_removed job -> Printf.sprintf "cron job %s removed" job
+  | Cron_job_line_removed job ->
+      Printf.sprintf "cron job %s: crontab line removed, no files were found"
+        job
+  | Cron_job_files_removed job ->
+      Printf.sprintf "cron job %s: files removed" job
 
 (* The container a removal or a recreation is about. Two exhaustive readings of
    [change] rather than a match over pairs of them, so a constructor added to
@@ -117,7 +126,10 @@ let removed = function
   | Alloy_stopped
   | Alloy_config_removed
   | Managed_stopped _
-  | Corrected _ ->
+  | Corrected _
+  | Cron_job_removed _
+  | Cron_job_line_removed _
+  | Cron_job_files_removed _ ->
       None
 
 let recreated_container = function
@@ -138,7 +150,10 @@ let recreated_container = function
   | Alloy_stopped
   | Alloy_config_removed
   | Managed_stopped _
-  | Corrected _ ->
+  | Corrected _
+  | Cron_job_removed _
+  | Cron_job_line_removed _
+  | Cron_job_files_removed _ ->
       None
 
 (* The container a stop is about, read exhaustively for the reason the two
@@ -161,7 +176,10 @@ let stopped = function
   | Managed_created _
   | Managed_recreated _
   | Managed_removed _
-  | Corrected _ ->
+  | Corrected _
+  | Cron_job_removed _
+  | Cron_job_line_removed _
+  | Cron_job_files_removed _ ->
       None
 
 let settled changes =

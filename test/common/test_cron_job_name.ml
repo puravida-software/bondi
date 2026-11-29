@@ -267,7 +267,21 @@ let test_path_names () =
        "cron job names must be safe to place in a file path (\"../x\", \
         \"a/b\"). A name must begin with a letter or a digit and may hold only \
         letters, digits, '.', '_' and '-': rename these jobs in bondi.yaml")
-    (Cron_job_name.unsafe_path_refusal [ "ok"; "../x"; "a/b" ])
+    (Cron_job_name.unsafe_path_refusal [ "ok"; "../x"; "a/b" ]);
+  check (option string) "safe names, no statement" None
+    (Cron_job_name.unsafe_path_statement [ "a"; "b" ]);
+  match Cron_job_name.unsafe_path_statement [ "ok"; "../x"; "a/b" ] with
+  | None -> fail "unsafe names were not stated"
+  | Some statement ->
+      check bool "the statement names the rejected names" true
+        (contains ~needle:"(\"../x\", \"a/b\")" statement);
+      check bool "and leaves the safe one out" false
+        (contains ~needle:"ok" statement);
+      check bool "it carries no advice about bondi.yaml" false
+        (contains ~needle:"bondi.yaml" statement);
+      check (option string) "the refusal is the statement plus the advice"
+        (Some (statement ^ ": rename these jobs in bondi.yaml"))
+        (Cron_job_name.unsafe_path_refusal [ "ok"; "../x"; "a/b" ])
 
 let () =
   run "Cron_job_name"

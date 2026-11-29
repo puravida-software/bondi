@@ -60,8 +60,9 @@ type listing =
     A job holding both files is not one of these: it is absent from the report
     entirely, so nothing has to be said about the ordinary case. Each of the
     three is a different sentence to an operator — a job with no run file fails
-    at its next fire, a job with no environment file runs on with an empty one,
-    and a job with neither does both. *)
+    at its next fire, a job with no environment file is refused at its next fire
+    rather than started without its secrets, and a job with neither fails at its
+    next fire. *)
 type shortfall =
   | Env_file_missing  (** the secret environment file survives nowhere *)
   | Run_file_missing  (** the run payload file survives nowhere *)

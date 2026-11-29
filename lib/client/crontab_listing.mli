@@ -33,14 +33,14 @@
 
     The shape classifier that told a legacy line from an exec one went with it,
     on a different premise. Such a line is live — a host sits in that state
-    between a deploy and the rewrite that migrates it — and it arrives here as
-    an {!Unnamed} entry carrying its position and nothing else, which is already
-    what a reader can act on: a line that fires, that nobody could name, and
-    that the next rewrite replaces. A caller comparing this against the payload
-    directory hedges on exactly that, reporting those positions beside the jobs
-    it found no line for, so the two readings of one box are offered together
-    rather than one of them asserted. What the shape added on top was a label,
-    and a label is not a branch.
+    between a deploy and the rewrite that migrates it — and it arrives here as a
+    {!Legacy} entry carrying its position and the job its payload names, or an
+    {!Unnamed} one when the payload names none, which is already what a reader
+    can act on: a line that fires and that the next rewrite replaces. A caller
+    comparing this against the payload directory hedges on exactly that,
+    reporting those positions beside the jobs it found no line for, so the two
+    readings of one box are offered together rather than one of them asserted.
+    What the shape added on top was a label, and a label is not a branch.
 
     [observed] 2026-09-09, a read of all three boxes in the estate found zero
     legacy lines. That bounds how much migration the reports below will be read
@@ -80,6 +80,13 @@
     section, which is where an operator goes to look at the line itself. *)
 type entry =
   | Named of string  (** the job the entry names *)
+  | Legacy of { position : int; job : string }
+      (** an entry in the shape written before the payload moved to a file. It
+          fires, and the job is named by the payload it carries, as the
+          orchestrator's own splice names it, so a removal's preview and the
+          removal read the same name. Every other reader treats it as it treats
+          {!Unnamed}: it has no run file, so it is no job's line for any
+          comparison against the payload directory. *)
   | Unnamed of { position : int }
       (** an entry whose job could not be read, counting from one *)
 

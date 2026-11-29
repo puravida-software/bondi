@@ -460,8 +460,8 @@ let test_payload_report_says_what_each_outcome_costs () =
     ~expected:
       [
         "cron job nightly-report on server 203.0.113.9 has no secret \
-         environment file on the box, so it runs with an empty one until it is \
-         deployed again";
+         environment file on the box, so it is refused at its next fire until \
+         it is deployed again";
       ]
     ~crontab
     (listed (run_file reporting_job :: intact));
@@ -668,12 +668,12 @@ let test_payload_a_legacy_line_is_not_an_orphan () =
       [ begin_marker; legacy_line ~schedule:"5 21 * * 1-5" ~job; end_marker ]
   in
   (match crontab with
-  | Crontab_listing.Section { entries = [ Crontab_listing.Unnamed _ ] } -> ()
+  | Crontab_listing.Section { entries = [ Crontab_listing.Legacy _ ] } -> ()
   | Crontab_listing.Section _
   | Crontab_listing.No_section
   | Crontab_listing.Malformed _
   | Crontab_listing.Unreadable _ ->
-      fail "the fixture must reach a section holding one entry nobody can name");
+      fail "the fixture must reach a section holding one legacy entry");
   let listing = listed [ env_file job; run_file job ] in
   let report = Cron_payload.report ~server ~crontab listing in
   check (list string) "report"

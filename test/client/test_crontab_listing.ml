@@ -168,6 +168,8 @@ let entry_testable =
   of_pp (fun formatter entry ->
       match entry with
       | Listing.Named job -> Format.fprintf formatter "Named %S" job
+      | Listing.Legacy { position; job } ->
+          Format.fprintf formatter "Legacy %d %S" position job
       | Listing.Unnamed { position } ->
           Format.fprintf formatter "Unnamed %d" position)
 
@@ -198,7 +200,9 @@ let strings_returned listing =
       List.concat_map
         (fun entry ->
           match entry with
-          | Listing.Named job -> [ job ]
+          | Listing.Named job
+          | Listing.Legacy { position = _; job } ->
+              [ job ]
           | Listing.Unnamed { position = _ } -> [])
         entries
   | Listing.No_section -> []
@@ -265,8 +269,11 @@ let test_crontab_line_of_the_old_shape_is_counted_and_unnamed () =
   let listing = spool_of legacy_only_section in
   check (option int) "every line of the section is still an entry" (Some 2)
     (Listing.job_count listing);
-  check_entries "and each one is located rather than named"
-    [ Listing.Unnamed { position = 1 }; Listing.Unnamed { position = 2 } ]
+  check_entries "and each one is located, its job named by its payload"
+    [
+      Listing.Legacy { position = 1; job = "daily-close" };
+      Listing.Legacy { position = 2; job = "rebalance" };
+    ]
     listing;
   check_entries "while a line of the shape it reads is named"
     [ Listing.Named "daily-close" ]
@@ -278,8 +285,21 @@ let test_crontab_line_of_the_old_shape_is_counted_and_unnamed () =
    that dropped the unnameable line from passing on the strength of the other. *)
 let test_crontab_mixed_section_names_only_what_it_reads () =
   check_entries "names what it can and locates what it cannot"
-    [ Listing.Unnamed { position = 1 }; Listing.Named "rebalance" ]
+    [
+      Listing.Legacy { position = 1; job = "daily-close" };
+      Listing.Named "rebalance";
+    ]
     (spool_of mixed_shapes)
+
+(* A payload naming nothing, or naming what no job could be called, stays at its
+   position unnamed: the listing never carries a string the writer could not
+   have produced. *)
+let test_legacy_line_without_a_safe_name_is_unnamed () =
+  let nameless = entry ~schedule:"0 6 * * *" ~job:"" ~secret in
+  let hostile = entry ~schedule:"0 6 * * *" ~job:"../etc" ~secret in
+  check_entries "an empty and an unsafe name are located, not named"
+    [ Listing.Unnamed { position = 1 }; Listing.Unnamed { position = 2 } ]
+    (spool_of [ begin_marker; nameless; hostile; end_marker; "" ])
 
 (* A line of neither shape keeps its place and reports its position, and the
    named entries on either side of it are asserted by the same call — so this
@@ -873,6 +893,8 @@ let () =
             test_crontab_line_of_the_old_shape_is_counted_and_unnamed;
           test_case "a section mixing both shapes names only what it reads"
             `Quick test_crontab_mixed_section_names_only_what_it_reads;
+          test_case "a legacy line without a safe name stays unnamed" `Quick
+            test_legacy_line_without_a_safe_name_is_unnamed;
           test_case "a line of neither shape is still unnamed with its position"
             `Quick
             test_crontab_line_of_neither_shape_is_unnamed_with_its_position;

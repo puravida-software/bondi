@@ -100,6 +100,7 @@ type setup_context = {
   alloy_state : alloy_state;
   managed : managed_observation;
   crontab : Crontab_listing.t;
+  payloads : Cron_payload.listing;
 }
 
 (* The actions that start a container carry the change they make, as
@@ -121,7 +122,9 @@ type action =
   | StopOrchestrator
   | RemoveOrchestrator
   | RunServer of { reports : Setup_changes.change }
-  | AwaitOrchestratorReady
+  | AwaitOrchestratorRunning
+  | CheckOrchestratorReady
+  | UnscheduleCronJobs of { jobs : string list }
   | EnsureJournalStorage
   | EnsureAlloyState
   | RequireAlloyCurl
@@ -168,8 +171,10 @@ let phase_of_action : action -> Setup_phases.phase = function
   | StopOrchestrator
   | RemoveOrchestrator
   | RunServer _
-  | AwaitOrchestratorReady ->
+  | AwaitOrchestratorRunning
+  | CheckOrchestratorReady ->
       Setup_phases.Orchestrator
+  | UnscheduleCronJobs _ -> Setup_phases.Cron_removal
   | EnsureJournalStorage
   | EnsureAlloyState
   | RequireAlloyCurl
@@ -202,8 +207,9 @@ let phase_of_action : action -> Setup_phases.phase = function
    start's item, so a run reads "removed" only when nothing came back and
    "stopped" only when nothing followed the stop. Every other
    action reports nothing of its own: a check changes nothing, and the arms
-   whose change depends on what the host answers -- the Docker install --
-   report it themselves. *)
+   whose change depends on what the host answers -- the Docker install, and
+   the removal of cron jobs, which only the box can say it made -- report it
+   themselves. *)
 let reported_change : action -> Setup_changes.change option = function
   | RunServer { reports }
   | RunAlloy { reports }
@@ -223,7 +229,9 @@ let reported_change : action -> Setup_changes.change option = function
   | PreserveCronPayloads _
   | PullOrchestrator
   | CheckOrchestratorImage _
-  | AwaitOrchestratorReady
+  | AwaitOrchestratorRunning
+  | CheckOrchestratorReady
+  | UnscheduleCronJobs _
   | EnsureJournalStorage
   | EnsureAlloyState
   | RequireAlloyCurl
@@ -437,10 +445,21 @@ let restart_policy_corrections ~expected = function
    it looks for is one the check writes, so a read taken ahead of the check
    answers for a stream the check had not written to yet. Held as a value, that
    order is something a test can read; spelled inline, it is something only a
-   host can disagree with. *)
+   host can disagree with.
+
+   Two lists, taken by two actions, because a confirmed cron removal runs
+   between them. The removal needs a running orchestrator, which is what the
+   wait establishes, and the check has to read the section after the removal.
+   Read before it, a line whose files are gone and that nothing declares any
+   more is a divergence the check refuses the host on. The plan then stops
+   ahead of the one phase that would remove that line, and on every recreate
+   the stop happens again. The plan always puts [AwaitOrchestratorRunning]
+   ahead of [CheckOrchestratorReady], so the readings are still taken in the
+   order above. *)
 type orchestrator_reading = Wait_running | Take_check | Read_log_stream
 
-let orchestrator_readings = [ Wait_running; Take_check; Read_log_stream ]
+let orchestrator_running_readings = [ Wait_running ]
+let orchestrator_ready_readings = [ Take_check; Read_log_stream ]
 
 (* Whether cron is converged on this host is the caller's to say, and it is
    answered from the parsed configuration and the crontab reading setup has
@@ -1301,7 +1320,18 @@ let gather_context ?session (server : Config_file.server) :
       (Remote_exec.command_output ?session ~timeout_seconds:host_command_seconds
          ~command:Crontab_listing.read_command server)
   in
-  Ok { docker_status; orchestrator; alloy_state; managed; crontab }
+  (* Read beside the section, and on every run for the same reasons: which
+     files a stale job's removal takes with it is part of what an operator is
+     asked to confirm. A listing that fails is carried as one rather than
+     failing the gather, because nothing but a removal reads it, and a removal
+     refuses an unread directory itself. The recreate's own listing, taken after
+     its copy, stays its own: it is a reading of a different moment. *)
+  let payloads =
+    Cron_payload.of_listing_output
+      (Remote_exec.command_output ?session ~timeout_seconds:host_command_seconds
+         ~command:Cron_payload.listing_command server)
+  in
+  Ok { docker_status; orchestrator; alloy_state; managed; crontab; payloads }
 
 (* ------------------------------------------------------------------------- *)
 (* Alloy River config generation (delegates to Bondi_common.Alloy_river)     *)
@@ -1406,20 +1436,28 @@ let cron_payload_preserve (config : Config_file.t) (ctx : setup_context) :
     [ PreserveCronPayloads { crontab = ctx.crontab } ]
   else []
 
+(* The orchestrator started, and the readings that follow it, with the cron
+   removal the operator confirmed between the wait and the check. The removal
+   runs inside the container, so it needs one that is running. The check reads
+   the section, so it has to come after the removal: a line whose files are gone
+   and that nothing declares is a divergence the check refuses the host on, and
+   a refusal stops the plan ahead of the phase that would remove the line.
+   [removal] is empty when nothing was confirmed. *)
+let orchestrator_start ~removal ~reports : action list =
+  [ RunServer { reports }; AwaitOrchestratorRunning ]
+  @ removal @ [ CheckOrchestratorReady ]
+
 (* The orchestrator torn down and created again: the cron payloads copied out
    first where the host keeps any, then the stop, the removal and the run. One
    list, built here, for both routes to a replacement -- a configuration that
    differs, known when planning, and an image that moved behind its tag, known
    only once the pull has run -- differing only in the reason its run reports. *)
 let orchestrator_replacement (config : Config_file.t) (ctx : setup_context)
-    ~reason : action list =
+    ~removal ~reason : action list =
   cron_payload_preserve config ctx
-  @ [
-      StopOrchestrator;
-      RemoveOrchestrator;
-      RunServer { reports = Setup_changes.Orchestrator_recreated reason };
-      AwaitOrchestratorReady;
-    ]
+  @ [ StopOrchestrator; RemoveOrchestrator ]
+  @ orchestrator_start ~removal
+      ~reports:(Setup_changes.Orchestrator_recreated reason)
 
 (* Whether the running orchestrator was created with the command this setup
    would create it with: mounts, user and image included, since all of them are
@@ -1452,22 +1490,22 @@ let orchestrator_spec_matches (config : Config_file.t) (ctx : setup_context)
    the tag to another image, which only a reading taken after it can show. So
    it is pulled and then checked, and the check carries the replacement this
    plan would otherwise have issued. A cron host is no exception: recreating it
-   on every run killed whatever job was running at that moment. *)
-let orchestrator_actions (config : Config_file.t) (ctx : setup_context) :
-    action list =
+   on every run killed whatever job was running at that moment.
+
+   [removal] is the confirmed cron removal, and every route carries it. A
+   started container runs it between its wait and its check (see
+   [orchestrator_start]). A kept container takes no readings, so the removal is
+   the whole of the kept list and follows the image check. *)
+let orchestrator_actions (config : Config_file.t) (ctx : setup_context) ~removal
+    : action list =
   match ctx.orchestrator with
   (* Nothing to copy out of: there is no container here, so nothing this run
      does can take a job's files with it. *)
   | Orchestrator_absent ->
-      [
-        PullOrchestrator;
-        RunServer
-          {
-            reports =
-              Setup_changes.Orchestrator_created config.bondi_server.version;
-          };
-        AwaitOrchestratorReady;
-      ]
+      PullOrchestrator
+      :: orchestrator_start ~removal
+           ~reports:
+             (Setup_changes.Orchestrator_created config.bondi_server.version)
   (* Nothing is planned against a listing that never ran; [plan_for_config] is
      where that becomes an error rather than a silent no-op. *)
   | Orchestrator_undetermined _ -> []
@@ -1476,31 +1514,26 @@ let orchestrator_actions (config : Config_file.t) (ctx : setup_context) :
      and the files go with it unless they are copied out first. *)
   | Orchestrator_not_running ->
       (PullOrchestrator :: cron_payload_preserve config ctx)
-      @ [
-          RemoveOrchestrator;
-          RunServer
-            {
-              reports =
-                Setup_changes.Orchestrator_recreated
-                  (Setup_changes.Reason Setup_changes.Not_running);
-            };
-          AwaitOrchestratorReady;
-        ]
+      @ RemoveOrchestrator
+        :: orchestrator_start ~removal
+             ~reports:
+               (Setup_changes.Orchestrator_recreated
+                  (Setup_changes.Reason Setup_changes.Not_running))
   | Orchestrator_running { version; spec_hash } ->
       if orchestrator_spec_matches config ctx ~spec_hash then
         [
           PullOrchestrator;
           CheckOrchestratorImage
             {
-              kept = [];
+              kept = removal;
               replacement =
-                orchestrator_replacement config ctx
+                orchestrator_replacement config ctx ~removal
                   ~reason:(Setup_changes.Reason Setup_changes.Image_moved);
             };
         ]
       else
         PullOrchestrator
-        :: orchestrator_replacement config ctx
+        :: orchestrator_replacement config ctx ~removal
              ~reason:
                (orchestrator_recreate_reason ~wanted:config.bondi_server.version
                   ~running:version ~spec_hash)
@@ -1596,10 +1629,38 @@ let after_image_check ~server ~container ~running
            (Host_answer.to_string answer))
 
 let plan (config : Config_file.t) ~(specs : Managed_container.t list)
+    ~(verdict : Cron_removal.verdict) ~(answer : Confirmation.answer option)
     (ctx : setup_context) : action list =
+  (* Only a yes to a list that was read removes. It is the orchestrator that
+     removes, at the version this run converges it to, so the removal is handed
+     to the orchestrator's actions, which place it on every route they plan:
+     between a started container's wait and its check, or after a kept
+     container's image check. *)
+  let cron_removal =
+    match (verdict, answer) with
+    | ( Cron_removal.Remove { candidates; unnamed = _ },
+        Some Confirmation.Confirmed ) ->
+        [
+          UnscheduleCronJobs
+            {
+              jobs =
+                List.map
+                  (fun (candidate : Cron_removal.candidate) -> candidate.job)
+                  candidates;
+            };
+        ]
+    | ( Cron_removal.Remove _,
+        (None | Some (Confirmation.Declined | Confirmation.No_terminal)) )
+    | ( (Cron_removal.Nothing_to_remove _ | Cron_removal.Not_checked _),
+        ( None
+        | Some
+            ( Confirmation.Confirmed | Confirmation.Declined
+            | Confirmation.No_terminal ) ) ) ->
+        []
+  in
   (* ACME only when a service declares [traefik:] (Traefik will be used) *)
   let acme = if uses_traefik config then [ EnsureAcmeFile ] else [] in
-  let server = orchestrator_actions config ctx in
+  let server = orchestrator_actions config ctx ~removal:cron_removal in
   (* Every state that leaves a container behind removes it first, stopped ones
      included: [docker run] refuses a name that is already taken, so a stopped
      alloy container makes every later setup fail on a name conflict — and because
@@ -1740,7 +1801,8 @@ let plan (config : Config_file.t) ~(specs : Managed_container.t list)
 (* [plan] is pure and total over already-validated specs; this is the one place
    the declared containers are read out of the configuration, so an invalid
    declaration surfaces here rather than inside the plan. *)
-let plan_for_config (config : Config_file.t) (ctx : setup_context) =
+let plan_for_config (config : Config_file.t) ~verdict ~answer
+    (ctx : setup_context) =
   let* specs = Config_file.managed_containers config in
   (* The declared image, held to the floor before anything is started rather
      than after. An image below it has no subcommands to answer with: it
@@ -1836,7 +1898,7 @@ let plan_for_config (config : Config_file.t) (ctx : setup_context) =
            message)
   | Managed_unobserved _, []
   | Managed_observed _, _ ->
-      Ok (plan config ~specs ctx)
+      Ok (plan config ~specs ~verdict ~answer ctx)
 
 (* ------------------------------------------------------------------------- *)
 (* Phase 3: Interpreter                                                      *)
@@ -1921,6 +1983,46 @@ let interpret ?session ~cron_payload_needed (server : Config_file.server)
     in
     print_endline line;
     Ok next
+  in
+  (* The orchestrator's readings that one action takes, in the order given.
+     Each reading's verdict is a pure decision. This obtains the host's answers
+     in that order, stops at the first that rejects, and fetches the
+     container's own account of the failure only when there is one to explain.
+
+     What the reading is told about cron is the value this run already planned
+     from, not a second predicate built here. It is still read from the
+     configuration rather than from the box -- the container cannot soundly
+     infer it about itself, and the host's crontab is the thing this run
+     converges rather than the thing it asks -- but it also counts the reading
+     of the crontab setup has already taken and already acted on. A box that
+     declares no job and is holding a Bondi section got the spool and the
+     payload mounts a moment ago; asked the narrower question it would be the
+     one box never probed about the lines it is likeliest to be holding. *)
+  let take_orchestrator_readings readings =
+    List.fold_left
+      (fun taken reading ->
+        let* () = taken in
+        orchestrator_reading_verdict reading
+          (Remote_exec.command_output ?session
+             ~timeout_seconds:host_command_seconds
+             ~command:
+               (orchestrator_reading_command
+                  ~cron_configured:cron_payload_needed reading)
+             server))
+      (Ok ()) readings
+    |> Result.map_error (fun reason ->
+        let diagnostics =
+          match
+            Remote_exec.command_output_text ?session
+              ~timeout_seconds:host_command_seconds
+              ~command:Orchestrator_probe.diagnostics_command server
+          with
+          | Ok output -> String.trim output
+          | Error message -> message
+        in
+        Orchestrator_probe.failure_message ~ip_address
+          ~image:(orchestrator_image config)
+          ~reason ~diagnostics)
   in
   (* What each arm returns is the pair a step adds to the run's account: the
      divergences it read back and corrected, and the changes only the host's
@@ -2160,58 +2262,39 @@ let interpret ?session ~cron_payload_needed (server : Config_file.server)
             ~timeout_seconds:host_command_seconds ~command:run_cmd server
         in
         Ok ([], [])
-    | AwaitOrchestratorReady ->
-        let image = orchestrator_image config in
-        (* [docker run -d] reports that the container was created, which is not
-           the same fact as the server being up, and the two are two actions
-           for that reason: the container is on the box once the run returns,
-           so the run is counted as a change then, and a reading that rejects
-           it afterwards fails the run without taking that back. Each reading's
-           verdict is a
-           pure decision; this arm obtains the host's answers in the order the
-           readings declare, stops at the first that rejects, and fetches the
-           container's own account of the failure only when there is one to
-           explain.
-
-           What the reading is told about cron is the value this run already
-           planned from, not a second predicate built here. It is still read
-           from the configuration rather than from the box -- the container
-           cannot soundly infer it about itself, and the host's crontab is the
-           thing this run converges rather than the thing it asks -- but it
-           also counts the reading of the crontab setup has already taken and
-           already acted on. A box that declares no job and is holding a Bondi
-           section got the spool and the payload mounts a moment ago; asked the
-           narrower question it would be the one box never probed about the
-           lines it is likeliest to be holding. *)
-        let* () =
-          List.fold_left
-            (fun taken reading ->
-              let* () = taken in
-              orchestrator_reading_verdict reading
-                (Remote_exec.command_output ?session
-                   ~timeout_seconds:host_command_seconds
-                   ~command:
-                     (orchestrator_reading_command
-                        ~cron_configured:cron_payload_needed reading)
-                   server))
-            (Ok ()) orchestrator_readings
-          |> Result.map_error (fun reason ->
-              let diagnostics =
-                match
-                  Remote_exec.command_output_text ?session
-                    ~timeout_seconds:host_command_seconds
-                    ~command:Orchestrator_probe.diagnostics_command server
-                with
-                | Ok output -> String.trim output
-                | Error message -> message
-              in
-              Orchestrator_probe.failure_message ~ip_address ~image ~reason
-                ~diagnostics)
-        in
+    (* [docker run -d] reports that the container was created, which is not the
+       same fact as the server being up, and the two are separate actions for
+       that reason: the container is on the box once the run returns, so the
+       run is counted as a change then, and a reading that rejects it
+       afterwards fails the run without taking that back. The wait and the
+       check are separate actions too, so that a confirmed cron removal can
+       run between them (see [orchestrator_ready_readings]). *)
+    | AwaitOrchestratorRunning ->
+        let* () = take_orchestrator_readings orchestrator_running_readings in
+        Ok ([], [])
+    | CheckOrchestratorReady ->
+        let* () = take_orchestrator_readings orchestrator_ready_readings in
         print_endline
           (Printf.sprintf "%s is ready on server %s: %s"
-             Builtin_container.orchestrator ip_address image);
+             Builtin_container.orchestrator ip_address
+             (orchestrator_image config));
         Ok ([], [])
+    (* The confirmed names, sent to the orchestrator, which takes each line out
+       and then its files. What was removed is the box's answer, read by
+       [Cron_removal.removed_of_answer]: a name the section no longer held is
+       not a change. A refusal, or an answer that cannot be read, fails the
+       phase without saying nothing was removed -- the box may have taken the
+       lines out before it failed, and its own words say which. *)
+    | UnscheduleCronJobs { jobs } ->
+        let* answer =
+          Remote_exec.docker_command_output ?session
+            ~timeout_seconds:host_command_seconds
+            ~input:(Cron_removal.unschedule_request jobs)
+            ~command:Cron_removal.unschedule_command server
+          |> Result.map_error (Remote_exec.explain ~subject:"the removal")
+        in
+        let* removed = Cron_removal.removed_of_answer ~requested:jobs answer in
+        Ok ([], removed)
     | EnsureJournalStorage -> (
         (* What a storage reading means, which commands it calls for and what
            the reading taken after them means are decided in
@@ -2680,7 +2763,9 @@ let interpret ?session ~cron_payload_needed (server : Config_file.server)
     | StopOrchestrator
     | RemoveOrchestrator
     | RunServer _
-    | AwaitOrchestratorReady
+    | AwaitOrchestratorRunning
+    | CheckOrchestratorReady
+    | UnscheduleCronJobs _
     | EnsureJournalStorage
     | EnsureAlloyState
     | PullAlloy
@@ -2830,6 +2915,24 @@ let converge_restart_policy ?session server ~docker_status =
 (* Entry point                                                               *)
 (* ------------------------------------------------------------------------- *)
 
+(* What one server's section calls for, said before anything is asked, and the
+   answer the plan is given. [Cron_removal.to_ask] says whether there is
+   anything to ask: when there is not, nobody is asked and the plan is given no
+   answer. The sentences are [Cron_removal]'s; this only prints them and asks. *)
+let removal_answer ~server verdict =
+  List.iter print_endline (Cron_removal.removal_list ~server verdict);
+  match Cron_removal.to_ask verdict with
+  | None -> None
+  | Some candidates ->
+      let answer = Confirmation.ask ~question:Cron_removal.question () in
+      (match answer with
+      | Confirmation.Confirmed -> ()
+      | Confirmation.Declined ->
+          print_endline (Cron_removal.declined_line ~server candidates)
+      | Confirmation.No_terminal ->
+          print_endline (Cron_removal.no_terminal_line ~server candidates));
+      Some answer
+
 let setup_server config server =
   let open Config_file in
   let { ip_address; _ } = server in
@@ -2857,8 +2960,18 @@ let setup_server config server =
              reports names its server, and [run] below prints them all at the end
              of a multi-server run, far from the "Processing server" line that
              would otherwise have to identify them. *)
+          let verdict =
+            Cron_removal.verdict
+              ~declared:
+                (Config_file.declared_for_server ~ip_address config.cron_jobs)
+              ~wanted_version:config.bondi_server.version
+              ~crontab:context.crontab ~payloads:context.payloads
+          in
+          (* Asked here, once per server, after its readings and before anything
+             on it moves, so the rest of the run is unattended. *)
+          let answer = removal_answer ~server:ip_address verdict in
           let* actions =
-            plan_for_config config context
+            plan_for_config config ~verdict ~answer context
             |> Result.map_error (fun message ->
                 Printf.sprintf "server %s: %s" ip_address message)
           in

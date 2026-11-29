@@ -366,9 +366,10 @@ This will:
 3. When the manifest declares a service and a `traefik:` block, create the ACME file Traefik keeps its TLS certificates in, or correct its owner and mode to `root:root` and `600` if they differ. A manifest whose service declares no `traefik:` block has no Traefik, and this step is skipped
 4. Copy the directory the server's cron jobs keep their run and secret files in out of the orchestrator onto the host, before that container is replaced — on a server set up before Bondi bind-mounted that directory the files live inside the container, and replacing it takes them with it while the crontab lines that read them keep firing. The copy is skipped when the orchestrator already bind-mounts that directory: the files are then already on the host, so there is nothing to rescue, and copying a bind-mounted path into itself would truncate the very files it was meant to save. Any job whose files did not survive is named in the report the run prints, one sentence per job, without printing the files
 5. Pull the bondi-orchestrator image, then run the container unless one with the same image and configuration is already running. A pull that fails leaves the running orchestrator as it was, and the run fails with a message naming the image. An unchanged orchestrator is left running, on a host with cron jobs too, so a job running inside it is not killed. The same holds for Alloy, whose configuration includes its River configuration and credentials file. The first `setup` run by this version of Bondi recreates both once, because containers an older `setup` created carry no record of the configuration they were created with
-6. Read back the restart policy the server actually applied to the orchestrator, and correct it in place if it is not `unless-stopped`
-7. Wait for every container that declares a healthcheck to pass it
-8. Print the same table `bondi status` prints, describing the server as the run left it
+6. Remove the cron jobs `bondi.yaml` no longer declares for the server, once you confirm it (see [Cron jobs bondi.yaml no longer declares](#cron-jobs-bondiyaml-no-longer-declares))
+7. Read back the restart policy the server actually applied to the orchestrator, and correct it in place if it is not `unless-stopped`
+8. Wait for every container that declares a healthcheck to pass it
+9. Print the same table `bondi status` prints, describing the server as the run left it
 
 You only need to run `bondi setup` once per server, or again when you change the `bondi_server.version` or add features that require server-side changes (like Alloy).
 
@@ -398,6 +399,7 @@ A change is a container or file `setup` manages that it created, recreated, stop
 - A managed container, by its declared name: `gateway created`, `gateway recreated (config changed)`, `gateway removed`.
 - A container stopped whose removal then failed, so it is left stopped: `orchestrator stopped`, `Alloy stopped`, `gateway stopped`. A stop the run went on to complete is listed as the removal or recreation instead.
 - A correction: `orchestrator restart policy corrected`, `Alloy config mode corrected`, `Alloy credentials mode corrected`, `journal made persistent`.
+- A cron job removed because `bondi.yaml` no longer declares it: `cron job nightly removed`. A removal you declined, or one skipped because there was no terminal, is reported but is not a change.
 
 A recreation's reason is one of `(config changed)`, `(no config digest)`, `(image moved)`, `(not running)`, or, for Alloy, `(mounted file missing)`.
 
@@ -432,6 +434,38 @@ could not read the mode of /etc/bondi/alloy/config.alloy on server 203.0.113.10,
 Such a reading is neither a change nor a check, and the closing line does not count it. A run whose account holds only lines of that kind still says it changed nothing, because it did, and it still exits zero: that reading is taken for the account's sake, and the write is what the run is judged on.
 
 The account is meant to be safe to paste into a ticket, and it is worth knowing exactly how far that goes. The file or the container a line names is one of Bondi's own constants, picked from the reading itself — there is no parameter for it, so nothing out of your `bondi.yaml` can arrive there at all. The value reported as what the server had is the server's own answer, flattened onto one line and, if it is long, cut with a note of how many bytes there were. The value reported as what Bondi applied is the value Bondi declares for itself. Beyond those three, nothing is enforced: these lines are built from ordinary strings, and a reading added later could carry a declared value into one. None of the readings above does, which is a fact about them rather than something the format prevents. The closing line names only the server, container names, versions and Bondi's own reasons. Two of those come from your `bondi.yaml`: a managed container's declared name and the orchestrator version it asks for. The version the orchestrator was running is read from the box, and is flattened onto one line like the other values the server reports.
+
+#### Cron jobs bondi.yaml no longer declares
+
+Delete a job from `cron_jobs` and `bondi deploy` leaves it alone: deploy rewrites only the lines of the jobs it names. Its crontab line keeps firing with the old image, and its secrets file stays on the server. `bondi setup` is what removes it.
+
+On each server, `setup` reads Bondi's crontab section and the directory the cron jobs keep their files in. Any job in that section that `bondi.yaml` does not declare for that server is listed, with the files that would go with it, and you are asked once for that server:
+
+```
+server 203.0.113.10 fires cron jobs bondi.yaml no longer declares for it; removing one takes its crontab line off the box, then its files:
+  nightly, with its run and secrets files
+remove them? [y/N]
+```
+
+Only `y` or `yes` removes them, in any case. Any other answer, an empty line included, removes nothing, and `setup` carries on with everything else:
+
+```
+removal declined, so server 203.0.113.10 keeps cron job nightly firing
+```
+
+A confirmed removal takes the job's crontab line out first, then its run file and its secrets file. A run of the job already under way is left to finish, so the removal only stops future runs. The closing line lists each job removed, as `cron job nightly removed`.
+
+Only Bondi's own section is touched. Lines outside its markers stay exactly as they were, byte for byte, whatever the answer. An entry inside the markers that Bondi cannot read as a job is never removed; it is reported by its position and kept. A job `bondi.yaml` declares for another server is not a candidate. A box holds one manifest's cron jobs: running `setup` from a different `bondi.yaml` against a shared box lists the first manifest's jobs as undeclared and offers to remove them, and the confirmation is the guard.
+
+With no terminal (CI, or input piped into `setup`), there is nobody to ask, so `setup` removes nothing, names each job it would have removed, and carries on. There is no flag or configuration setting that removes jobs without asking:
+
+```
+no terminal to ask at, so nothing was removed from server 203.0.113.10; run at a terminal, setup would remove cron job nightly
+```
+
+The removal is done on the server by `bondi-server unschedule`, which needs an orchestrator at 0.33.0 or later. `setup` checks the version it is converging the orchestrator to, and below 0.33.0 it asks nothing and removes nothing, and names the jobs it left. When `setup` cannot read what the server holds (a crontab it could not read, markers that do not balance, or a cron file directory it could not list), it removes nothing on that server and says why.
+
+When `setup` replaces the orchestrator, the removal runs after the new container is up and before its readiness check. That check refuses a server whose crontab fires a job with no files, so taking the line out first is what lets the run go on. If you decline to remove such a job, the check still sees its line and refuses the server; run `setup` again at a terminal and confirm.
 
 #### Restart policy
 
@@ -716,6 +750,14 @@ A refused entry is named by job and key, never by its value:
 ```
 Error reading configuration: cron job secret entries cannot be written to an env file (job "nightly" has a control character in the value of "API_TOKEN"). A key must be non-empty and hold no "=" and no control character, and a value must hold no control character, newline included: fix these entries in bondi.yaml
 ```
+
+Every deploy of the job writes that file, even when it holds no secrets. A run that finds it missing is refused before anything starts, and alerts as a run that never started, rather than running the job without its secrets:
+
+```
+refusing to run cron job nightly: its secret environment file /etc/bondi/cron/nightly/env is not there, and a job is never started without its secrets
+```
+
+The file goes away only when `setup` removes the job (see [Cron jobs bondi.yaml no longer declares](#cron-jobs-bondiyaml-no-longer-declares)), and its crontab line goes first. A missing file therefore means something else removed it, and `bondi deploy` of the job writes it again.
 
 ### Reaching other containers from a cron job
 
