@@ -25,22 +25,7 @@ type server_ssh = {
 }
 [@@deriving yojson]
 
-type server = {
-  ip_address : string;
-  ssh : server_ssh option; [@default None]
-  (* Accepted and never read. Nothing dials the orchestrator any more -- every
-     bondi command reaches a box by running the server's subcommands inside its
-     container over SSH -- and `bondi setup` publishes no host port for the
-     orchestrator at all, so there is no port for this to name. Setting it
-     therefore changes nothing.
-
-     It is kept because the deriver decodes strictly: a bondi.yaml written
-     before that change and still carrying `port:` under a server would stop
-     parsing if the field were removed. Not to be confused with
-     [user_service.port] below, which is the port your own container listens
-     on and is very much read. *)
-  port : int option; [@default None]
-}
+type server = { ip_address : string; ssh : server_ssh option [@default None] }
 [@@deriving yojson]
 
 (* The mounts a service declares, decoded by [Bind_mount]'s own list codec so
@@ -154,10 +139,6 @@ type user_service = {
   registry_pass : string option; [@default None]
   env_vars : string_map;
   servers : server list;
-  (* Parsed and acted on by nothing: a blue-green deploy waits for no drain.
-     Kept because parsing is strict, and said out loud where the configuration
-     is acted on -- see Deprecations. *)
-  drain_grace_period : int option; [@default None]
   deployment_strategy : string option; [@default None]
   health_timeout : int option; [@default None]
   poll_interval : int option; [@default None]
@@ -169,29 +150,7 @@ type user_service = {
 }
 [@@deriving yojson]
 
-(* [bind_address] and [api_token] are accepted and do nothing. The orchestrator
-   serves nothing over the network -- there is no socket to bind and no request
-   to authenticate -- and neither field reaches the command that starts the
-   container: no port is published and no environment is passed. Every bondi
-   command already reached the orchestrator by running its subcommands inside
-   its container over SSH, and so does the crontab, so nothing lost a route.
-
-   They are still parsed rather than dropped from the record because parsing is
-   strict: removing the fields would fail the whole read of any bondi.yaml that
-   declares one, which is hardest on exactly the boxes most likely to have
-   declared them.
-
-   Declaring either is said out loud where the configuration is acted on --
-   see Deprecations -- rather than silently accepted here, because a dead knob
-   nothing mentions is a dead knob nobody removes. [api_token]'s message also
-   says to rotate the value: a credential that sat in a configuration file is
-   compromised whether or not anything still reads it. *)
-type bondi_server = {
-  version : string;
-  bind_address : string option; [@default None]
-  api_token : string option; [@default None]
-}
-[@@deriving yojson]
+type bondi_server = { version : string } [@@deriving yojson]
 
 type traefik = {
   domain_name : string;
@@ -289,7 +248,14 @@ let max_backoff_retries_of_yojson (json : Yojson.Safe.t) :
       match Bondi_common.Alloy_river.Max_backoff_retries.of_int n with
       | Ok limit -> Ok limit
       | Error reason -> Error (field ^ reason))
-  | _ -> Error (field ^ "expected a whole number")
+  | `Null
+  | `Bool _
+  | `Intlit _
+  | `Float _
+  | `String _
+  | `Assoc _
+  | `List _ ->
+      Error (field ^ "expected a whole number")
 
 type alloy_grafana_cloud = {
   instance_id : string;
@@ -428,11 +394,6 @@ let env_map () =
   in
   List.filter_map parse_entry entries
 
-let apply_env_template contents =
-  let env = env_map () in
-  let data = `O (List.map (fun (key, value) -> (key, `String value)) env) in
-  Mustache.(render (of_string contents) data)
-
 let rec yojson_of_yaml = function
   | `O assoc ->
       `Assoc (List.map (fun (key, value) -> (key, yojson_of_yaml value)) assoc)
@@ -446,11 +407,14 @@ let rec yojson_of_yaml = function
   | `Bool value -> `Bool value
   | `Null -> `Null
 
-let ensure_optional_key key = function
+let ensure_optional_key key (json : Yojson.Safe.t) : Yojson.Safe.t =
+  match json with
   | `Assoc assoc ->
       let has_key = List.exists (fun (k, _) -> k = key) assoc in
       if has_key then `Assoc assoc else `Assoc (assoc @ [ (key, `Null) ])
-  | other -> other
+  | (`Null | `Bool _ | `Int _ | `Intlit _ | `Float _ | `String _ | `List _) as
+    other ->
+      other
 
 let ensure_cron_jobs_key = ensure_optional_key "cron_jobs"
 let ensure_service_key = ensure_optional_key "service"
@@ -612,33 +576,105 @@ let validate_ssh_identity config =
   | None -> Ok config
   | Some message -> Error message
 
+(* The library's own resolution of a positioned tree's scalars, into the JSON
+   the record decoders read. A refusal here is the library's message, as it was
+   when the text was read with [Yaml.of_string]. *)
+let json_of_node node =
+  Yaml.to_json (Manifest_yaml.to_yaml node)
+  |> Result.map yojson_of_yaml
+  |> Result.map_error (fun (`Msg message) -> message)
+
+(* The document as written, as far as the retired-key scan reads it: the keys
+   and the shape under them, and nothing of the values. It is built from the
+   positioned tree, which exists for every manifest that parses, rather than
+   from the library's JSON, which refuses an unquoted placeholder (a mapping
+   keyed by a mapping). A key that is not a scalar is left out: the scan looks
+   for names, and such a key names nothing. *)
+let rec shape_of_node (node : Manifest_yaml.node) : Yojson.Safe.t =
+  match node with
+  | Scalar { text; _ } -> `String text
+  | Sequence { items; _ } -> `List (List.map shape_of_node items)
+  | Mapping { entries; _ } ->
+      `Assoc
+        (List.filter_map
+           (fun ((key : Manifest_yaml.node), value) ->
+             match key with
+             | Scalar { text; _ } -> Some (text, shape_of_node value)
+             | Sequence _
+             | Mapping _ ->
+                 None)
+           entries)
+
+(* The position of the first key that is not a scalar, in document order. *)
+let rec first_non_scalar_key (node : Manifest_yaml.node) =
+  match node with
+  | Scalar _ -> None
+  | Sequence { items; _ } -> List.find_map first_non_scalar_key items
+  | Mapping { entries; _ } ->
+      List.find_map
+        (fun ((key : Manifest_yaml.node), value) ->
+          match key with
+          | Sequence { at; _ }
+          | Mapping { at; _ } ->
+              Some at
+          | Scalar _ -> first_non_scalar_key value)
+        entries
+
+(* The read with its two impure inputs passed in: the file's text and the
+   environment the placeholders are filled from. Nothing here touches the
+   filesystem or the process environment, so a test drives it with plain data.
+
+   The text is parsed before anything is filled in, so a value is never read
+   as YAML. A retired key is refused next, on the tree as written and before
+   anything else is checked, so it is named whatever else is wrong with the
+   file: an unquoted placeholder on a retired key would otherwise be refused as
+   a field taking a literal, and the line rewritten only to be refused again.
+   Neither refusal asks for a variable, so the operator is not told to export
+   one for a line they must change or delete. Then the placeholders are checked
+   for where they sit and filled in, which is [Manifest_template.fill]'s
+   business. *)
+let of_text ~(env : (string * string) list) text =
+  let ( let* ) = Result.bind in
+  let refused error = Template_error.message error in
+  let* node =
+    Manifest_yaml.parse text
+    |> Result.map_error (fun parse_error ->
+        refused (Template_error.Yaml_parse parse_error))
+  in
+  let* () = Retired_fields.check (shape_of_node node) in
+  let* filled =
+    Manifest_template.fill ~lookup:(fun name -> List.assoc_opt name env) node
+    |> Result.map_error refused
+  in
+  let* json =
+    json_of_node filled
+    |> Result.map_error (fun message ->
+        (* Reached by a key that is not a scalar and holds no placeholder,
+           which the shape check leaves alone. The library gives no place. *)
+        match first_non_scalar_key filled with
+        | Some { line; column } ->
+            Printf.sprintf "line %d, column %d: %s" line column message
+        | None -> message)
+  in
+  let json =
+    json
+    |> ensure_cron_jobs_key
+    |> ensure_service_key
+    |> ensure_traefik_key
+    |> ensure_alloy_key
+    |> ensure_managed_containers_key
+  in
+  let* config =
+    of_yojson json |> Result.map_error (fun msg -> "invalid bondi.yaml: " ^ msg)
+  in
+  let* config = validate_service_port config in
+  let* config = validate_alloy_collect config in
+  let* config = validate_alloy_credentials config in
+  let* config = validate_cron_job_names config in
+  let* config = validate_cron_secrets config in
+  let* config = validate_ssh_identity config in
+  let* _ = managed_containers config in
+  Ok config
+
 let read () =
-  match read_file config_file_name with
-  | Error message -> Error message
-  | Ok contents -> (
-      let rendered = apply_env_template contents in
-      match Yaml.of_string rendered with
-      | Error (`Msg message) -> Error message
-      | Ok yaml ->
-          let ( let* ) = Result.bind in
-          let json =
-            yaml
-            |> yojson_of_yaml
-            |> ensure_cron_jobs_key
-            |> ensure_service_key
-            |> ensure_traefik_key
-            |> ensure_alloy_key
-            |> ensure_managed_containers_key
-          in
-          let* config =
-            of_yojson json
-            |> Result.map_error (fun msg -> "invalid bondi.yaml: " ^ msg)
-          in
-          let* config = validate_service_port config in
-          let* config = validate_alloy_collect config in
-          let* config = validate_alloy_credentials config in
-          let* config = validate_cron_job_names config in
-          let* config = validate_cron_secrets config in
-          let* config = validate_ssh_identity config in
-          let* _ = managed_containers config in
-          Ok config)
+  Result.bind (read_file config_file_name) (of_text ~env:(env_map ()))

@@ -143,7 +143,6 @@ chose.
   >   env_vars: {}
   >   servers:
   >     - ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"
@@ -160,7 +159,6 @@ chose.
   >     schedule: "0 6 * * *"
   >     server:
   >       ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"
@@ -170,7 +168,6 @@ chose.
   >     schedule: "30 2 * * *"
   >     server:
   >       ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"

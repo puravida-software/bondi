@@ -92,7 +92,6 @@ probe on its own would pass against a run that never restarted anything.
   >   env_vars: {}
   >   servers:
   >     - ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"

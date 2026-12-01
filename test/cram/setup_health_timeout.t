@@ -88,9 +88,8 @@ runs below, so the exit code can only have followed from it.
   $ chmod +x "$ROOT/bin/ssh"
   $ export PATH="$ROOT/bin:$PATH"
 
-Port 9 is the discard port and nothing listens on it, so a connection to it is
-refused immediately rather than waited out. Its message is the operating
-system's own and is normalised below.
+The report's own reading is refused by the stub, and its message is
+normalised below.
 
   $ export SSH_ARGV_LOG="$PWD/ssh-argv.log"
   $ cat > bondi.yaml <<'EOF'
@@ -101,7 +100,6 @@ system's own and is normalised below.
   >   env_vars: {}
   >   servers:
   >     - ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"

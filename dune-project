@@ -56,8 +56,6 @@
    (>= 1.3))
   (eio_main
    (>= 1.3))
-  (mustache
-   (>= 3.3.0))
   (yaml
    (>= 3.2.0))
   (yojson

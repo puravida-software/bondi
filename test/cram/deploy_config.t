@@ -10,7 +10,7 @@ Deploy with invalid YAML.
   $ echo "not: valid: yaml: [" > bondi.yaml
   $ bondi-client deploy app:v1 2>&1
   Deployment process initiated...
-  Error reading configuration: error calling parser: mapping values are not allowed in this context character 0 position 0 returned: 0
+  Error reading configuration: bondi.yaml is not valid YAML: mapping values are not allowed in this context. Reading stopped at line 1, column 11.
   [1]
 
 Deploy with unknown target.
@@ -47,9 +47,9 @@ Deploy with valid target but no servers.
   Error: no servers configured. Add servers to bondi.yaml under service or each cron job.
   [1]
 
-The same configuration with the two fields Bondi still parses and no longer acts
-on. Both are named, once, straight after the file is read and before this run
-reaches anything the file is about.
+The same configuration with two fields Bondi no longer reads is refused when
+the file is read, naming both, before this run reaches anything the file is
+about. The token's value is not printed.
 
   $ cat > bondi.yaml <<'EOF'
   > service:
@@ -71,21 +71,21 @@ reaches anything the file is about.
   > EOF
   $ bondi-client deploy web:v1 2>&1
   Deployment process initiated...
-  bondi_server.bind_address is set to 0.0.0.0 and no longer does anything: the orchestrator serves no HTTP, so there is no socket to bind. Remove it from bondi.yaml.
-  bondi_server.api_token is set and no longer does anything: the orchestrator serves no HTTP, so there is no request to authenticate. Remove it from bondi.yaml, and rotate it if it was ever a real secret -- a credential that sat in a configuration file is compromised whether or not anything still reads it.
-  Error: no servers configured. Add servers to bondi.yaml under service or each cron job.
+  Error reading configuration: bondi.yaml declares settings Bondi no longer reads, and a manifest that declares one does not parse at all. Remove them and run again.
+  bondi_server.bind_address: it is no longer read. The orchestrator serves nothing over the network, so there is no socket to bind. Remove the line.
+  bondi_server.api_token: it is no longer read. The orchestrator serves nothing over the network, so there is no request to authenticate. Remove the line, and rotate the value if it was ever a real secret -- a credential that sat in a configuration file is compromised whether or not anything still reads it.
   [1]
 
-The notices are written to stderr. Stdout carries none of them, so whatever
+The refusal is written to stderr. Stdout carries none of it, so whatever
 reads a deploy's stdout reads only what the deploy did.
 
   $ bondi-client deploy web:v1 2>/dev/null
   Deployment process initiated...
   [1]
   $ bondi-client deploy web:v1 >/dev/null
-  bondi_server.bind_address is set to 0.0.0.0 and no longer does anything: the orchestrator serves no HTTP, so there is no socket to bind. Remove it from bondi.yaml.
-  bondi_server.api_token is set and no longer does anything: the orchestrator serves no HTTP, so there is no request to authenticate. Remove it from bondi.yaml, and rotate it if it was ever a real secret -- a credential that sat in a configuration file is compromised whether or not anything still reads it.
-  Error: no servers configured. Add servers to bondi.yaml under service or each cron job.
+  Error reading configuration: bondi.yaml declares settings Bondi no longer reads, and a manifest that declares one does not parse at all. Remove them and run again.
+  bondi_server.bind_address: it is no longer read. The orchestrator serves nothing over the network, so there is no socket to bind. Remove the line.
+  bondi_server.api_token: it is no longer read. The orchestrator serves nothing over the network, so there is no request to authenticate. Remove the line, and rotate the value if it was ever a real secret -- a credential that sat in a configuration file is compromised whether or not anything still reads it.
   [1]
 
 A cron-declaring deploy reads the box's two cron sources and compares them
@@ -138,7 +138,6 @@ version the pin expects unless a run says otherwise.
   >     schedule: "0 3 * * *"
   >     server:
   >       ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"

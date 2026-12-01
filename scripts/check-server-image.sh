@@ -10,9 +10,9 @@
 # because a subcommand that works under `dune exec` and not in the image is a
 # subcommand nobody can call.
 #
-# Twenty-eight assertions. The first seven, with 6a to 6e, are reached with
+# Twenty-nine assertions. The first seven, with 6a to 6e, are reached with
 # `docker exec` into a container started from the image passed in by the exact
-# command the client produces; 7a, 7b and the eighth to thirteenth, with 9a, 9b, 9c, 11a, 12a, 12b and 13a, are deploys
+# command the client produces; 7a, 7b and the eighth to thirteenth, with 8a, 9a, 9b, 9c, 11a, 12a, 12b and 13a, are deploys
 # sent through that same container and judged from outside it, by container id;
 # the fourteenth is asked from outside,
 # because stopping a container is not a thing the container can be asked to do
@@ -87,6 +87,12 @@
 #      the first deploy replaced is then gone from the engine and the new one is
 #      listed, both under a `localhost:<port>/` name, which is what image cleanup's
 #      repository filter has to match to remove anything there.
+#  8a. a deploy whose service environment holds a value with `&`, `"` and `\`,
+#      JSON-escaped in the payload, `arm_verbatim_env`: the container, by id,
+#      holds exactly one entry for the variable in `docker inspect`'s
+#      `Config.Env`, and it is `NAME=<value>`, compared whole once jq has decoded
+#      it. Its twin on the same container: the same comparison against the value
+#      with `&amp;` in place of `&` refuses it as a mismatch.
 #   9. a `blue-green` deploy, `arm_blue_green`, of an image that declares a
 #      health check: the same three outcomes, asked the same way.
 #  9a. a first `blue-green` deploy of an image whose health check never passes,

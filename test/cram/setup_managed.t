@@ -105,7 +105,6 @@ A declared managed container that the server does not have.
   >     schedule: "*/5 * * * *"
   >     server:
   >       ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"
@@ -192,7 +191,6 @@ directory — which holds its secrets — deleted.
   >     schedule: "*/5 * * * *"
   >     server:
   >       ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"
@@ -275,7 +273,6 @@ container that may already exist.
   >     schedule: "*/5 * * * *"
   >     server:
   >       ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"
@@ -344,7 +341,6 @@ converge, so the lookup does not matter.
   >     schedule: "*/5 * * * *"
   >     server:
   >       ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"
@@ -380,7 +376,6 @@ old one on disk under a container that no longer references it.
   >     schedule: "*/5 * * * *"
   >     server:
   >       ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"
@@ -438,7 +433,6 @@ away from what the digest actually produces.
   >     schedule: "*/5 * * * *"
   >     server:
   >       ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"

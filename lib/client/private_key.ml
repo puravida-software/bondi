@@ -92,6 +92,26 @@ let cipher_name raw =
         Ok (String.sub raw cipher_name_offset length)
       else Error (Body_not_openssh (leading raw))
 
+(* OpenSSH reads a key file only when its closing armour line is followed by a
+   newline, and answers "invalid format" otherwise [observed under
+   OpenSSH_10.5p1, with ssh-add and with ssh -i]. [export VAR="$(cat key)"]
+   strips exactly that newline, so it is put back here. A key that already ends
+   in one is left byte for byte, and a value with no armour is left for ssh to
+   judge, as {!identity} leaves it. *)
+let has_line_break value =
+  String.contains value '\n' || String.contains value '\r'
+
+let final_newline = "\n"
+
+let staged contents =
+  let decoded = decode contents in
+  match
+    String_utils.contains ~needle:armour_marker decoded
+    && not (String.ends_with ~suffix:final_newline decoded)
+  with
+  | true -> decoded ^ final_newline
+  | false -> decoded
+
 let encryption contents =
   let decoded = decode contents in
   match container_of decoded with
@@ -119,6 +139,7 @@ let expose_to_askpass value = value
 type refusal =
   | Encrypted_without_passphrase of { cipher : string }
   | Unreadable_body of { detail : string }
+  | Passphrase_has_line_break
 
 type identity =
   | Ambient
@@ -146,8 +167,8 @@ let identity ~contents ~passphrase:supplied =
          to ssh, which is the authority on a usable key. Armour and an
          unreadable body is not that: the value says which container it is and
          then does not hold one, and the commonest way to arrive here is a
-         multi-line key substituted into a quoted YAML scalar and folded onto a
-         single line. Staging that offers the host a key that cannot sign and
+         multi-line key written straight into a quoted YAML scalar and folded
+         onto a single line. Staging that offers the host a key that cannot sign and
          collects the host's verdict on a local fault, which is the failure this
          module exists to stop. *)
       | Error No_armour -> Staged_key
@@ -163,7 +184,18 @@ let identity ~contents ~passphrase:supplied =
       | Ok Unencrypted -> Staged_key
       | Ok (Encrypted { cipher }) -> (
           match Option.bind supplied passphrase with
-          | Some passphrase -> Own_agent { passphrase }
+          | Some passphrase -> (
+              (* [ssh-add] reads the helper's answer as one line: OpenSSH's
+                 [ssh_askpass] cuts it at the first CR or LF
+                 ([buf[strcspn(buf, "\r\n")] = '\0';], readpass.c line 107 at
+                 V_9_9_P2), so a passphrase holding a line break is one it can
+                 never be given. A tab or other control character survives that
+                 cut and is not refused. Only a passphrase that would be used
+                 is judged: one beside an unencrypted key, or no key, is never
+                 read. *)
+              match has_line_break passphrase with
+              | true -> Refused { reason = Passphrase_has_line_break }
+              | false -> Own_agent { passphrase })
           | None -> Refused { reason = Encrypted_without_passphrase { cipher } }
           ))
 
@@ -178,8 +210,17 @@ let refusal_message ~server ~reason =
   | Unreadable_body { detail } ->
       Printf.sprintf
         "server %s: the private key in ssh.private_key_contents has PEM armour \
-         around a body this client cannot read -- %s; a key substituted into a \
-         quoted scalar is folded onto one line and stops being a key, so carry \
-         it base64-encoded or as a block scalar, or remove the key and let ssh \
-         use your own configuration"
+         around a body this client cannot read -- %s; a key written across \
+         lines inside a quoted scalar is folded onto one line and stops being \
+         a key, so fill it in from a variable, carry it base64-encoded or \
+         write it as a block scalar, or remove the key and let ssh use your \
+         own configuration"
         server detail
+  | Passphrase_has_line_break ->
+      Printf.sprintf
+        "server %s: ssh.private_key_pass holds a line break, and ssh-add reads \
+         a passphrase as one line of text, so the private key in \
+         ssh.private_key_contents cannot be unlocked with it; set the \
+         passphrase without the line break, or remove the key and let ssh use \
+         your own configuration"
+        server

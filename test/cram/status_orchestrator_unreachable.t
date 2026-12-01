@@ -88,7 +88,6 @@ carries it.
   >   env_vars: {}
   >   servers:
   >     - ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"
@@ -273,7 +272,6 @@ not read, named on stderr, and the run exits 1.
   >   env_vars: {}
   >   servers:
   >     - ip_address: 127.0.0.1
-  >       port: 9
   > bondi_server:
   >   version: "0.10.3"
   > EOF
@@ -304,7 +302,6 @@ sources and does not quietly collapse them.
   >   env_vars: {}
   >   servers:
   >     - ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"

@@ -315,19 +315,10 @@ val proxyless_port_notice : Config_file.t -> string option
     [None] when the service declares no port, when [traefik:] is declared, or
     when there is no service.
 
-    A value for the reason {!deprecation_notices} is one. The deploy still
-    proceeds and the port is still sent. *)
-
-val deprecation_notices : Config_file.t -> string list
-(** [deprecation_notices config] is what this command says about fields [config]
-    declares that Bondi still parses and no longer acts on.
-
     A value rather than a print inside the command's own body, for the reason
-    {!cron_divergence_report} is one: which commands say this is a property of
-    the call sites, and [run] reads a file from the working directory and exits,
-    so nothing about it can be asked what it would have said. The sentences
-    themselves are {!Deprecations}'s; what is decided here is only that this
-    command asks, and asks about the configuration it was handed. *)
+    {!cron_divergence_report} is one: [run] reads a file from the working
+    directory and exits, so nothing about it can be asked what it would have
+    said. The deploy still proceeds and the port is still sent. *)
 
 val cmd : unit Cmdliner.Cmd.t
 (** The command as [bondi deploy]. *)

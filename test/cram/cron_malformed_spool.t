@@ -128,7 +128,6 @@ redden if the orchestrator's wording changes.
   >     schedule: "0 3 * * *"
   >     server:
   >       ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"

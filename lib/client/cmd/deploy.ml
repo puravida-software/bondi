@@ -435,18 +435,6 @@ let validate_deployments (config : Config_file.t) deployments :
   | Some msg -> Error msg
   | None -> Ok deployments
 
-(* What this run says about fields the configuration declares that Bondi still
-   parses and no longer acts on. A value for the same reason
-   [cron_divergence_report] is one: the lines are decided here and printed by
-   the caller, so a test can hold what this command would say without a box to
-   say it to. *)
-let deprecation_notices (config : Config_file.t) =
-  Deprecations.messages config.bondi_server
-  @
-  match config.user_service with
-  | None -> []
-  | Some service -> Deprecations.service_messages service
-
 (* Blue-green without a domain, refused on the payload a server is about to be
    sent: a run that does not deploy the service sends none, and is not refused
    for a strategy it is not using. The decision and its sentence are
@@ -644,13 +632,10 @@ let run force_traefik_redeploy deployments =
       prerr_endline ("Error reading configuration: " ^ message);
       exit 1
   | Ok config -> (
-      (* Said before the targets are checked, for the reason [setup] says it
-         before the servers are: what is being reported on is the file, and a
-         run refused for some other reason is still a run that read it. On
-         stderr, as [setup] writes the same sentences and as the port notice
-         below is written: stdout carries what the deploy did, and a notice
-         about the file is not that. *)
-      List.iter prerr_endline (deprecation_notices config);
+      (* Said before the targets are checked: what is being reported on is the
+         file, and a run refused for some other reason is still a run that read
+         it. On stderr: stdout carries what the deploy did, and a notice about
+         the file is not that. *)
       List.iter prerr_endline (service_notices config ~deployments);
       (match validate_deployments config deployments with
       | Error msg ->

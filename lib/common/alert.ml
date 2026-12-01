@@ -106,10 +106,12 @@ let severity_of_outcome map = function
 type sink = { url : string; host : [ `host ] Domain_name.t }
 type sink_error = Empty_url | Not_https of string | Invalid_url of string
 
+(* The url is deliberately left out: it carries credentials, often filled in
+   from a placeholder, and a refusal reaches terminals and CI logs. *)
 let sink_error_to_string = function
   | Empty_url -> "alert sink url must not be empty"
-  | Not_https url -> Printf.sprintf "alert sink url must use https: %S" url
-  | Invalid_url url -> Printf.sprintf "invalid alert sink url: %S" url
+  | Not_https _ -> "alert sink url must use https"
+  | Invalid_url _ -> "invalid alert sink url"
 
 let sink_of_string url =
   if String.length url = 0 then Error Empty_url

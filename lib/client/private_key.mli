@@ -28,6 +28,20 @@ val decode : string -> string
     configured key passes it through here first — there is one unwrap and no
     caller decides for itself what it was handed. *)
 
+val staged : string -> string
+(** [staged contents] is the file [ssh] and [ssh-add] are handed for the key in
+    [contents]: unwrapped with {!decode}, then ending in a newline when it
+    carries PEM armour.
+
+    OpenSSH refuses a key file whose closing armour line has no newline after
+    it, as "invalid format", and the usual way to export a key into a template
+    variable, [export VAR="$(cat key)"], strips exactly that newline. So a
+    missing final newline is added. A key that already ends in one is returned
+    byte for byte, and a value with no armour is returned as {!decode} gives it,
+    for [ssh] to judge.
+
+    Pure: the caller writes the file. *)
+
 (** Whether the key in a configured value needs a passphrase before it can sign.
 *)
 type encryption =
@@ -124,6 +138,13 @@ type refusal =
           [detail] is that arm in a sentence, already bounded and escaped, so a
           refusal can be read without the key in hand and cannot carry a key's
           worth of bytes into a message. *)
+  | Passphrase_has_line_break
+      (** The key needs a passphrase and the one the manifest carried holds a
+          line break, a CR or an LF. [ssh-add] reads the passphrase as one line
+          of text, cut at the first of either, so the key could never be
+          unlocked with it: the agent would refuse it as a wrong passphrase,
+          which says nothing of the cause. The arm carries nothing, so no part
+          of the passphrase can reach a message. *)
 
 (** How a server declaring a key — or declaring none — is authenticated to. One
     arm per outcome, so a caller cannot reach a host without having settled
@@ -168,9 +189,14 @@ val identity : contents:string option -> passphrase:string option -> identity
     A value that carries armour and then a body this module cannot read is
     refused rather than staged. That is not a format it has not met: the value
     named its own container and did not hold one, and the way it usually happens
-    is a multi-line key substituted into a quoted YAML scalar, which folds it
-    onto a single line. Staged, it would be offered to the host, accepted, and
-    fail to sign — the exact failure this module exists to keep off the wire. *)
+    is a multi-line key written straight into a quoted YAML scalar, which folds
+    it onto a single line. Staged, it would be offered to the host, accepted,
+    and fail to sign — the exact failure this module exists to keep off the
+    wire.
+
+    A passphrase is judged only where it would be used, beside an encrypted key.
+    One holding a line break is refused there, because [ssh-add] reads a
+    passphrase as one line and could never be given it. *)
 
 val refusal_message : server:string -> reason:refusal -> string
 (** [refusal_message ~server ~reason] is the sentence an operator reads when a
@@ -182,6 +208,8 @@ val refusal_message : server:string -> reason:refusal -> string
     Each arm also names the remedies: setting the passphrase or declaring no key
     at all for an encrypted one, since an operator who already has a working
     agent is otherwise told to supply a secret they may not have and do not
-    need; and the two encodings that survive substitution for an unreadable
-    body, since the value that reaches it is usually a key that was intact when
-    it was exported. *)
+    need; the three ways of carrying a multi-line key that YAML does not fold
+    for an unreadable body, since the value that reaches it is usually a key
+    that was intact before it was written into the manifest; and setting the
+    passphrase without its line break, or declaring no key, for a passphrase
+    that cannot be typed. No arm carries or prints a passphrase. *)

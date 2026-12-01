@@ -8,6 +8,9 @@ dune build
 dune test
 ```
 
+`dune test` needs `python3` on `PATH`: `test/cram/deploy_values_verbatim.t` uses it
+to decode the payload. Without it that one test fails with a message saying so.
+
 ## Coding Principles
 
 These principles govern every contribution. Listed in priority order.

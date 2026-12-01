@@ -8,12 +8,13 @@
     refusal is told a type name and left to guess the line they wrote.
 
     This scan runs on the untyped document, before and instead of asking the
-    decoder, which is the only place the key is still visible.
+    decoder, which is the only place the key is still visible. Reading
+    [bondi.yaml] runs it on every manifest, on the document as written and
+    before any placeholder is filled in, so a retired key is refused by name
+    whatever the record would make of it, and no variable is asked for on a line
+    the operator must delete.
 
-    A key the record still parses and nothing acts on is listed too, ahead of
-    its removal. [service.drain_grace_period] is one: no deploy reads it, and
-    until this scan has a caller it is only warned about, where the
-    configuration is acted on.
+    [service.drain_grace_period] is listed too: no deploy reads it.
 
     The module answers rather than prints, so the placement of the refusal is a
     property of the call site and can be tested there. *)

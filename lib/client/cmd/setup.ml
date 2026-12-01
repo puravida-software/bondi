@@ -282,12 +282,7 @@ let action_failure_report ~server ~failed ~remaining ~reason =
    SSH, and cron reaches it the same way, through `docker exec` from the host's
    crontab. A published port would be a socket nobody listens on, and the
    address it was published on used to be this container's whole security
-   boundary -- the socket it mounts is equivalent to root on the box.
-
-   `bondi_server.bind_address` and `bondi_server.api_token` are still parsed, so
-   that a box declaring either can still be read, and neither reaches this
-   command. Declaring one is reported to the operator where the configuration is
-   acted on; see Deprecations. *)
+   boundary -- the socket it mounts is equivalent to root on the box. *)
 (* One rendering, read twice. [restart] and [spec_label] are the two flags the
    spec hash does not cover: the label cannot carry a digest of itself, and the
    restart policy is converged on the running container by [docker update]
@@ -3113,28 +3108,12 @@ let setup_and_report ~fetch config (server : Config_file.server) =
         reading;
   }
 
-(** [deprecation_notices config] is what this run says about fields [config]
-    declares that Bondi still parses and no longer acts on.
-
-    A value rather than a call inside [run], so that which commands say this is
-    a property a test can hold: [run] reads a file from the working directory,
-    prints and exits, and nothing about it can be asked what it would have said.
-    The sentences themselves are {!Deprecations}'s. *)
-let deprecation_notices (config : Config_file.t) =
-  Deprecations.messages config.bondi_server
-
 let run () =
   match Config_file.read () with
   | Error message ->
       prerr_endline ("Error reading configuration: " ^ message);
       exit 1
   | Ok config -> (
-      (* Said before the servers are looked at, because it is the file that is
-         being reported on and not the estate: a bondi.yaml that declares a dead
-         field and no server has two things wrong with it and an operator is
-         owed both. On stderr, as [deploy] writes the same sentences: stdout
-         carries what setup did, and a notice about the file is not that. *)
-      List.iter prerr_endline (deprecation_notices config);
       let servers = Config_file.servers config in
       if servers = [] then (
         prerr_endline

@@ -147,9 +147,9 @@ leaves a running one.
   $ chmod +x "$ROOT/bin/ssh"
   $ export PATH="$ROOT/bin:$PATH"
 
-Port 9 is the discard port and nothing listens on it, so nothing this file runs
-waits on a real connection. The report's own reading of the orchestrator is
-refused by the stub instead, and its message is normalised wherever it appears.
+Nothing this file runs waits on a real connection. The report's own reading
+of the orchestrator is refused by the stub, and its message is normalised
+wherever it appears.
 
   $ export SSH_ARGV_LOG="$PWD/ssh-argv.log"
   $ export ORCHESTRATOR_PS="$PWD/orchestrator-ps.txt"
@@ -169,7 +169,6 @@ sticks and one that does not are the two halves of the assertion below.
   >   env_vars: {}
   >   servers:
   >     - ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"

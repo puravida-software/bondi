@@ -75,7 +75,6 @@ orchestrator, and the version it asks for is one the registry does not hold.
   >   env_vars: {}
   >   servers:
   >     - ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"

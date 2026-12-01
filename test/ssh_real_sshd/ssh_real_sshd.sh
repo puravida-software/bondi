@@ -340,6 +340,28 @@ bondi_server:
 EOF
 }
 
+# The same manifest with the key filled in verbatim from a template variable
+# rather than written into the file base64-encoded. The braces carry no `$`, so
+# the heredoc leaves them as written and the client is what fills them in.
+write_verbatim_manifest() {
+  local declared_passphrase=$1
+  cat > "$work/bondi.yaml" << EOF
+service:
+  name: web
+  image: registry.example.com/web
+  port: 8080
+  env_vars: {}
+  servers:
+    - ip_address: 127.0.0.1
+      ssh:
+        user: $(id -un)
+        private_key_contents: "{{SSH_PRIVATE_KEY_CONTENTS}}"
+        private_key_pass: "$declared_passphrase"
+bondi_server:
+  version: "0.20.0"
+EOF
+}
+
 # What sshd said about this case alone. The log is appended to across the whole
 # run, so each case marks where it started and reads only what came after --
 # otherwise the third case would be reading the first two's connections.
@@ -363,6 +385,29 @@ accepted_fingerprint() {
 run_client() {
   (
     cd "$work" || exit 1
+    "$client" docker ps
+  ) > "$work/case.log" 2>&1
+  printf '%s\n' "$?"
+}
+
+# The key exported the way an operator exports one: `$(cat key)`, which strips
+# the newline after the closing armour line. That newline is what OpenSSH needs
+# to read the file at all ("invalid format" without it [observed under
+# OpenSSH_10.5p1]), so the variable is checked for its absence before the
+# client is run, and each case below says which half of that it is about.
+run_client_with_verbatim_key() {
+  local key_file=$1
+  (
+    cd "$work" || exit 1
+    SSH_PRIVATE_KEY_CONTENTS=$(cat "$key_file")
+    export SSH_PRIVATE_KEY_CONTENTS
+    case $SSH_PRIVATE_KEY_CONTENTS in
+      *'-----END OPENSSH PRIVATE KEY-----') ;;
+      *)
+        echo 'the exported key still ends in a newline: this case tests nothing'
+        exit 2
+        ;;
+    esac
     "$client" docker ps
   ) > "$work/case.log" 2>&1
   printf '%s\n' "$?"
@@ -477,6 +522,35 @@ report 'two servers in one process do not share a connection: each box answered 
 report 'two servers in one process do not share a connection: sshd accepted both keys' \
   "$(printf '%s\n%s' "$unencrypted_fingerprint" "$second_fingerprint")" \
   "$(accepted_fingerprint)"
+
+# A key filled in verbatim, without its final newline, authenticates.
+#
+# The value is filled in after the manifest is parsed, so the key's own newlines
+# arrive; the one after its closing armour line was never in the variable. The
+# client puts it back when it stages the key. Encrypted first, which is the
+# file ssh-add is asked to load, then unencrypted, which is the file ssh reads
+# through `-i`: two readers of the same staged bytes.
+write_verbatim_manifest "$passphrase"
+mark_log
+status=$(run_client_with_verbatim_key "$work/encrypted_key")
+report 'an encrypted key filled in verbatim, without its final newline, authenticates: the client exits 0' \
+  '0' "$status"
+report 'an encrypted key filled in verbatim, without its final newline, authenticates: the box answered' \
+  "$(printf '[docker ps] Server: 127.0.0.1\nthe box ran: docker ps')" \
+  "$(cat "$work/case.log")"
+report 'an encrypted key filled in verbatim, without its final newline, authenticates: sshd accepted that key' \
+  "$encrypted_fingerprint" "$(accepted_fingerprint)"
+
+write_verbatim_manifest ''
+mark_log
+status=$(run_client_with_verbatim_key "$work/unencrypted_key")
+report 'an unencrypted key filled in verbatim, without its final newline, authenticates: the client exits 0' \
+  '0' "$status"
+report 'an unencrypted key filled in verbatim, without its final newline, authenticates: the box answered' \
+  "$(printf '[docker ps] Server: 127.0.0.1\nthe box ran: docker ps')" \
+  "$(cat "$work/case.log")"
+report 'an unencrypted key filled in verbatim, without its final newline, authenticates: sshd accepted that key' \
+  "$unencrypted_fingerprint" "$(accepted_fingerprint)"
 
 if [ "$failures" -ne 0 ]; then
   printf '%d assertion(s) failed against a real sshd (OpenSSH: %s).\n' \

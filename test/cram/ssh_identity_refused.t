@@ -85,6 +85,44 @@ authorised nowhere.
   > EOF
   > }
 
+A passphrase holding a line break can never be given to ssh-add, which reads
+it as one line, so it is refused the same way, and the passphrase is not
+printed. The manifest's double-quoted scalar turns the two characters backslash
+and n into a newline.
+
+  $ write_manifest 'a\nb'
+  $ bondi-client deploy web:v1 2>&1
+  Deployment process initiated...
+  Error reading configuration: server 10.0.0.1: ssh.private_key_pass holds a line break, and ssh-add reads a passphrase as one line of text, so the private key in ssh.private_key_contents cannot be unlocked with it; set the passphrase without the line break, or remove the key and let ssh use your own configuration
+  [1]
+  $ wc -l < ssh-argv.log
+  0
+
+A key with armour around a body that is not one, here a multi-line key folded
+onto a single line by a quoted scalar, is refused whatever the passphrase.
+
+  $ cat > bondi.yaml <<'EOF'
+  > service:
+  >   name: web
+  >   image: registry.example.com/web
+  >   port: 8080
+  >   env_vars: {}
+  >   servers:
+  >     - ip_address: 10.0.0.1
+  >       ssh:
+  >         user: deploy
+  >         private_key_contents: "-----BEGIN OPENSSH PRIVATE KEY----- b3BlbnNzaC1rZXk= -----END OPENSSH PRIVATE KEY-----"
+  >         private_key_pass: "fixture-passphrase"
+  > bondi_server:
+  >   version: "0.20.0"
+  > EOF
+  $ bondi-client deploy web:v1 2>&1
+  Deployment process initiated...
+  Error reading configuration: server 10.0.0.1: the private key in ssh.private_key_contents has PEM armour around a body this client cannot read -- the body decoded and did not begin with the OpenSSH key magic; found ""; a key written across lines inside a quoted scalar is folded onto one line and stops being a key, so fill it in from a variable, carry it base64-encoded or write it as a block scalar, or remove the key and let ssh use your own configuration
+  [1]
+  $ wc -l < ssh-argv.log
+  0
+
 With the passphrase empty the configuration is refused at read time. The
 message names the server, the field that holds the key, the field that should
 hold the passphrase and what could be determined of the cipher -- and it names
@@ -117,12 +155,10 @@ about a stub that nothing ever calls.
   the stub recorded a call
 
 A key that reaches the manifest verbatim through a template variable rather
-than base64-encoded is folded by YAML onto a single line: every newline becomes
-a space, the armour runs into the body, and what is substituted is no longer a
-key. It is armoured all the same -- it names its container and then does not
-hold one -- so it is not a format this client has never met and is not staged
-for ssh to judge. Refused here, before anything is dialled, is the difference
-between a sentence about the manifest and the host's Permission denied.
+than base64-encoded keeps its newlines: the value is filled in after the YAML
+is read, so nothing folds it. It is read as the encrypted key it is, nothing
+about it is refused, and the run goes on to dial the box -- here to be stopped
+by the version gate, which is not this case's subject.
 
   $ : > "$SSH_ARGV_LOG"
   $ cat > verbatim.key <<'KEY'
@@ -154,10 +190,12 @@ between a sentence about the manifest and the host's Permission denied.
   > EOF
   $ bondi-client deploy web:v1 2>&1
   Deployment process initiated...
-  Error reading configuration: server 10.0.0.1: the private key in ssh.private_key_contents has PEM armour around a body this client cannot read -- the body decoded and did not begin with the OpenSSH key magic; found ""; a key substituted into a quoted scalar is folded onto one line and stops being a key, so carry it base64-encoded or as a block scalar, or remove the key and let ssh use your own configuration
+  service.port is set to 8080 and does nothing without a traefik: block: no proxy routes to it and no host port is published. Remove it from bondi.yaml, or declare traefik:.
+  service web has no traefik: block; deploying with simple
+  Error on server 10.0.0.1: the server is running bondi-server 0.20.0, but the service declares no traefik: block, which requires 0.32.0 or later. An older server pulls the image and then fails, because it cannot run a service without Traefik labels. Set bondi_server.version in bondi.yaml to 0.32.0 or later, run bondi setup, then deploy again.
   [1]
 
-Nothing was dialled for it either.
+The box was dialled for it.
 
   $ wc -l < ssh-argv.log
-  0
+  1

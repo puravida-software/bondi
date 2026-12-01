@@ -515,12 +515,14 @@ val multiplex_options : unit -> string list
     caller, or a test, that wants only to know what the bounds are. *)
 
 val with_temp_key : string -> (string -> 'a) -> 'a
-(** [with_temp_key contents f] writes the decoded key to a mode-600 temporary
+(** [with_temp_key contents f] writes the staged key to a mode-600 temporary
     file, calls [f] with its path, and removes it on every path out including an
     exception from [f], whose fault reaches the caller rather than the
     cleanup's.
 
-    The unwrap is {!Private_key.decode}'s, not this module's. A key is carried
+    The bytes are {!Private_key.staged}'s, not this module's: its unwrap is
+    {!Private_key.decode}'s, and it restores the final newline OpenSSH needs and
+    an exported variable loses. This module only writes them. A key is carried
     in the configuration either base64-encoded or verbatim, and the classifier
     must read the same bytes this writes: a second unwrap here is a second
     answer to what the operator declared, and the one that decides whether a key

@@ -978,7 +978,7 @@ let alerting_config_cron_job () : Client_config.cron_job =
           failure = [ sink "https://dash.example.com/hook" ];
         };
     exit_code_severities = Some severities;
-    server = { ip_address = "1.2.3.4"; ssh = None; port = None };
+    server = { ip_address = "1.2.3.4"; ssh = None };
   }
 
 (* The seam itself: the client's encoder feeds the server's decoder with no JSON

@@ -169,7 +169,7 @@ acme_rel_dirs=("${acme_rel%/*}" "${acme_rel%/*/*}")
 # The swap and upload arms run before both, through the gate's Traefik, which
 # defines its routers from container labels alone: the retry middleware they
 # depend on is the one every deploy labels its router with.
-deploy_arms=(arm_simple arm_blue_green arm_blue_green_first_fails
+deploy_arms=(arm_simple arm_verbatim_env arm_blue_green arm_blue_green_first_fails
     arm_blue_green_new_fails arm_blue_green_new_fails_logs arm_two_services
     arm_pull_stream_fails
     arm_registry_credentials arm_traefik_pull_fails arm_blue_green_swap
@@ -1246,9 +1246,10 @@ deploy_service() {
     host="$3"
     strategy="$4"
     shift 4
-    # The payload is written with printf, not a JSON encoder (the gate depends on
-    # no jq), so a value that needed escaping would make invalid JSON the server
-    # refuses far from the cause. Refuse it here, naming the value.
+    # The payload is written with printf, not a JSON encoder, so a value that
+    # needed escaping would make invalid JSON the server refuses far from the
+    # cause. Refuse it here, naming the value. A further member that carries such
+    # a value is encoded by its caller, as `arm_verbatim_env`'s is, with jq.
     for member in "$service" "$reference" "$host" "$strategy"; do
         case "$member" in
             *\"* | *\\*)
@@ -1325,6 +1326,104 @@ arm_simple() {
     expect_stream_contains "deploy $missing" stderr never-pushed
     expect_running_at "$v2_id" "$v2"
     expect_served_by "$simple_host" "$v2_id"
+}
+
+# The service the verbatim arm deploys, named and hosted apart from the other
+# arms' for the reasons the `simple` arm's are.
+verbatim_service="bondi-check-verbatim-$$"
+verbatim_host="verbatim.check-server-image.invalid"
+
+# The variable the verbatim arm sets, and its value: an ampersand, a double quote
+# and a backslash, the characters a value loses on its way to a container when
+# something between escapes it. An HTML-escaping template turns `&` and `"` into
+# entities, and a second round of JSON or YAML escaping doubles the escapes of
+# the quote and the backslash. Single-quoted, so the shell keeps every byte.
+verbatim_name="BONDI_CHECK_VERBATIM"
+verbatim_value='a&b"c\d'
+# The same value with `&amp;` where it has `&`: what it would arrive as had it
+# been HTML-escaped on the way. Written out rather than derived, because in a
+# bash substitution's replacement `&` stands for the match.
+verbatim_escaped='a&amp;b"c\d'
+
+# The environment the container was created with holds exactly one entry for the
+# name, and that entry is `NAME=<value>`. The engine's JSON is decoded by jq, and
+# what is compared is jq's compact encoding of the entries for the name against
+# that of the one expected entry, whole. A second entry, a missing one, an extra
+# trailing newline or an entry that merely contains the expected one all differ;
+# the decoded text taken through a command substitution would lose the newline.
+#
+# Returns 1 when the entry differs and 2 when the environment could not be read,
+# so the twin that expects a refusal can tell a mismatch from a failed read: a
+# read that failed would refuse every value and prove nothing about the
+# comparison. It is called from `||`, where `set -e` does not reach, so every
+# step that can fail returns explicitly.
+expect_env_entry() {
+    local id name expected env_json actual wanted
+    id="$1"
+    name="$2"
+    expected="$3"
+    require_full_id "$id" expect_env_entry || return 2
+    if ! env_json="$(docker container inspect --format '{{json .Config.Env}}' "$id")"; then
+        echo "error: expected the environment of $id, and the engine has no such container" >&2
+        return 2
+    fi
+    if ! actual="$(jq -c --arg name "$name" '[.[] | select(startswith($name + "="))]' <<< "$env_json")"; then
+        echo "error: the environment of $id is not a list of strings: $env_json" >&2
+        return 2
+    fi
+    if ! wanted="$(jq -cn --arg entry "$name=$expected" '[$entry]')"; then
+        echo "error: jq could not encode the entry expected for $name" >&2
+        return 2
+    fi
+    if [ "$actual" != "$wanted" ]; then
+        {
+            echo "error: expected the environment of $id to hold exactly $wanted for $name"
+            echo "  it holds: $actual"
+        } >&2
+        return 1
+    fi
+    echo "ok: the environment of $id holds exactly $wanted for $name"
+    return 0
+}
+
+# A service environment value holding `&`, `"` and `\` reaches the container as it
+# was set. The payload carries it JSON-escaped, as a client sends it, encoded by
+# jq so that the escaping is an encoder's and not this script's. The container is
+# seen running at the deploy's reference first, so the environment read is the one
+# this deploy created.
+#
+# Its twin, on the same container: the same comparison against the value with
+# `&amp;` in place of `&` refuses it, as a mismatch and not as a failed read.
+# Without it, a comparison that accepted anything would pass this arm. The twin's
+# refusal is shown indented rather than as an `error:` line, because on a passing
+# run it is the expected outcome.
+arm_verbatim_env() {
+    local reference env_vars id status
+    reference="$workload_repo:v1"
+
+    echo "==> $image: a simple deploy of $verbatim_service, $verbatim_name holding & \" and \\"
+    env_vars="$(jq -cn --arg name "$verbatim_name" --arg value "$verbatim_value" '{($name): $value}')"
+    deploy_service "$verbatim_service" "$reference" "$verbatim_host" simple "\"env_vars\": $env_vars"
+    expect_code "deploy $verbatim_service" 0
+    id="$(container_id_of "$verbatim_service")"
+    expect_running_at "$id" "$reference"
+    expect_env_entry "$id" "$verbatim_name" "$verbatim_value"
+
+    echo "==> $image: the twin, on the same container: the comparison against $verbatim_escaped"
+    status=0
+    expect_env_entry "$id" "$verbatim_name" "$verbatim_escaped" \
+        > "$work/verbatim-twin" 2>&1 || status=$?
+    if [ "$status" != 1 ]; then
+        {
+            echo "error: expected the comparison against $verbatim_escaped to refuse it as a mismatch (1), and it returned $status"
+            cat "$work/verbatim-twin"
+        } >&2
+        return 1
+    fi
+    echo "ok: the comparison against $verbatim_escaped refused it, saying:"
+    # The arm's verdict is settled; the indented echo of the twin must not decide it.
+    sed 's/^/    /' "$work/verbatim-twin" || true
+    return 0
 }
 
 # The service the `blue-green` arm deploys, named and hosted apart from the
