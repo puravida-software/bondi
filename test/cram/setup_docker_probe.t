@@ -137,7 +137,6 @@ only have stopped on the probe that arm broke.
   >   env_vars: {}
   >   servers:
   >     - ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"
@@ -213,7 +212,6 @@ cron is perfectly able to run the line.
   >   env_vars: {}
   >   servers:
   >     - ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"
@@ -230,7 +228,6 @@ cron is perfectly able to run the line.
   >     schedule: "0 6 * * *"
   >     server:
   >       ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"
@@ -273,7 +270,6 @@ Connection closed by 10.0.0.1 port 22" but 7.76.0 is required.
   >   env_vars: {}
   >   servers:
   >     - ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"
@@ -290,7 +286,6 @@ Connection closed by 10.0.0.1 port 22" but 7.76.0 is required.
   >     schedule: "0 6 * * *"
   >     server:
   >       ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"
@@ -329,7 +324,6 @@ chown and chmod against a host that was never asked.
   >   env_vars: {}
   >   servers:
   >     - ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"

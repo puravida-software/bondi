@@ -33,7 +33,12 @@
   test_private_key
   test_ssh_agent
   test_program
-  test_deprecations
+  test_retired_fields
+  test_template_error
+  test_manifest_template
+  test_manifest_yaml
+  test_placeholder
+  test_text_field
   test_volume_check
   test_journal_storage
   test_container_listing
@@ -44,5 +49,15 @@
   (glob_files fixtures/*.json)
   (glob_files fixtures/*.key)
   (glob_files fixtures/docker_cli/*.out)
-  (glob_files fixtures/docker_cli/*.err))
- (libraries alcotest bondi.client bondi.common test_helpers unix yojson))
+  (glob_files fixtures/docker_cli/*.err)
+  (glob_files ../cram/*.t))
+ (libraries
+  alcotest
+  bondi.client
+  bondi.common
+  qcheck-core
+  qcheck-alcotest
+  test_helpers
+  unix
+  yaml
+  yojson))

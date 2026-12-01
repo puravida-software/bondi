@@ -89,10 +89,9 @@ inspection says has a healthcheck to answer for. This host's checks pass.
   $ chmod +x "$ROOT/bin/ssh"
   $ export PATH="$ROOT/bin:$PATH"
 
-Port 9 is the discard port and nothing listens on it, so the orchestrator's HTTP
-source is refused immediately rather than waited out. Its message is the
-operating system's own and is normalised below: what these cases assert is that
-the source's row is produced, not how the kernel words a refusal.
+The report's reading of the orchestrator is refused, and its message is
+normalised below: what these cases assert is that the source's row is
+produced, not how a refusal is worded.
 
   $ export SSH_ARGV_LOG="$PWD/ssh-argv.log"
   $ : > "$SSH_ARGV_LOG"
@@ -104,7 +103,6 @@ the source's row is produced, not how the kernel words a refusal.
   >   env_vars: {}
   >   servers:
   >     - ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"
@@ -121,7 +119,6 @@ the source's row is produced, not how the kernel words a refusal.
   >     schedule: "0 6 * * *"
   >     server:
   >       ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"

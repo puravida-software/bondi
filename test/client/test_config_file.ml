@@ -106,6 +106,445 @@ traefik:
           check bool "cron_jobs absent defaults to None" true
             (config.cron_jobs = None))
 
+(* The value comes from [~env] alone: no file is written and the process
+   environment is not touched, so the read is driven with plain data. *)
+let test_of_text_reads_a_quoted_placeholder () =
+  let yaml =
+    {|service:
+  name: my-app
+  image: registry.example.com/app
+  registry_user: "{{X}}"
+  env_vars: {}
+  servers:
+    - ip_address: 1.2.3.4
+
+bondi_server:
+  version: 0.1.0
+|}
+  in
+  match Config_file.of_text ~env:[ ("X", "v") ] yaml with
+  | Error message -> fail message
+  | Ok config -> (
+      match config.user_service with
+      | None -> fail "expected service"
+      | Some service ->
+          check (option string) "registry user" (Some "v") service.registry_user
+      )
+
+(* Values filled in through the read. Every manifest below is read through
+   [of_text] with the environment passed in as plain data. A refusal is
+   compared whole: an exact sentence is what shows that no value is in it, and
+   the environment holds a value shaped like a credential while it is read. *)
+let secret = "s3cr&t<\"\\x"
+
+(* A manifest whose one service env var entry is [entry], written on line 5
+   with its value starting at column 8 when the key is [V]. *)
+let env_vars_manifest entry =
+  Printf.sprintf
+    {|service:
+  name: my-app
+  image: registry.example.com/app
+  env_vars:
+    %s
+  servers:
+    - ip_address: 1.2.3.4
+
+bondi_server:
+  version: 0.1.0
+|}
+    entry
+
+(* A manifest whose [service.registry_user] is [value], written on line 4 with
+   its value starting at column 18. *)
+let registry_user_manifest value =
+  Printf.sprintf
+    {|service:
+  name: my-app
+  image: registry.example.com/app
+  registry_user: %s
+  env_vars: {}
+  servers:
+    - ip_address: 1.2.3.4
+
+bondi_server:
+  version: 0.1.0
+|}
+    value
+
+let service_of ~env yaml =
+  match Config_file.of_text ~env yaml with
+  | Error message -> Error message
+  | Ok config -> (
+      match config.user_service with
+      | None -> Error "the manifest read with no service"
+      | Some service -> Ok service)
+
+let read_env_var ~env value =
+  match service_of ~env (env_vars_manifest ("V: " ^ value)) with
+  | Error message -> Error message
+  | Ok service -> (
+      match List.assoc_opt "V" service.env_vars with
+      | None -> Error "the service read with no V"
+      | Some read -> Ok read)
+
+let read_registry_user ~env value =
+  match service_of ~env (registry_user_manifest value) with
+  | Error message -> Error message
+  | Ok service -> Ok service.registry_user
+
+let unquoted_refusal =
+  "service.env_vars.V, line 5, column 8: the placeholder for X is not in \
+   quotes, so YAML does not read it as text. Write it in quotes, as \"{{X}}\"."
+
+(* The form a character went wrong in before is the unquoted one, and that
+   form is now refused rather than read. *)
+let refused_unquoted = [ ({|{{{X}}}|}, Error unquoted_refusal) ]
+
+(* Each accepted form reads [value] back exactly. The forms are checked as one
+   list, so a failure shows every form's result at once. *)
+let char_arm ~extra value () =
+  let forms =
+    [
+      ({|"{{X}}"|}, Ok value);
+      ({|"{{{X}}}"|}, Ok value);
+      ({|"pre-{{X}}-post"|}, Ok ("pre-" ^ value ^ "-post"));
+      ({|'{{X}}'|}, Ok value);
+    ]
+    @ extra
+  in
+  let env = [ ("X", value) ] in
+  check
+    (list (pair string (result string string)))
+    "each form reads the value back exactly" forms
+    (List.map (fun (form, _) -> (form, read_env_var ~env form)) forms)
+
+let test_char_arrives_amp = char_arm ~extra:[] "a&b"
+let test_char_arrives_lt = char_arm ~extra:[] "a<b"
+let test_char_arrives_gt = char_arm ~extra:[] "a>b"
+let test_char_arrives_dquote = char_arm ~extra:[] "a\"b"
+let test_char_arrives_squote = char_arm ~extra:[] "a'b"
+let test_char_arrives_backslash = char_arm ~extra:[] "a\\b"
+let test_char_arrives_newline = char_arm ~extra:[] "a\nb"
+let test_char_arrives_space_hash = char_arm ~extra:refused_unquoted "a #b"
+let test_char_arrives_colon_space = char_arm ~extra:refused_unquoted "a: b"
+let test_char_arrives_edge_spaces = char_arm ~extra:refused_unquoted " ab "
+
+(* n with a tilde, the euro sign and an emoji: two, three and four bytes. *)
+let test_char_arrives_utf8 =
+  char_arm ~extra:refused_unquoted "a\xc3\xb1\xe2\x82\xac\xf0\x9f\x98\x80b"
+
+module Gen = QCheck2.Gen
+
+(* A value is built from fragments, weighted towards what YAML, an HTML escape
+   or a template reader would treat specially, with any other byte but NUL
+   mixed in. Placeholder braces are among them: a filled value is never read
+   again for placeholders. *)
+let value_fragment =
+  Gen.oneof
+    [
+      Gen.oneof_list
+        [
+          "&";
+          "<";
+          ">";
+          "\"";
+          "'";
+          "\\";
+          "#";
+          " #";
+          ":";
+          ": ";
+          " ";
+          "\t";
+          "\n";
+          "\r\n";
+          "\xc3\xb1";
+          "\xe2\x82\xac";
+          "\xf0\x9f\x98\x80";
+          "{{";
+          "}}";
+          "{{Y}}";
+        ];
+      Gen.map (String.make 1) (Gen.char_range '\001' '\255');
+    ]
+
+let any_value =
+  Gen.map (String.concat "") (Gen.list_size (Gen.int_range 0 12) value_fragment)
+
+(* A value that does not come back exactly is a broken contract, so it is a
+   failed property rather than an exception. *)
+let test_any_value_arrives =
+  QCheck_alcotest.to_alcotest ~speed_level:`Quick
+    (QCheck2.Test.make ~count:1000
+       ~name:"any value reads back exactly, whole and embedded"
+       ~print:(Printf.sprintf "%S") any_value (fun value ->
+         let yaml =
+           env_vars_manifest
+             ({|V: "{{X}}"|} ^ "\n    " ^ {|W: "pre-{{X}}-post"|})
+         in
+         match service_of ~env:[ ("X", value) ] yaml with
+         | Error _ -> false
+         | Ok service ->
+             service.env_vars
+             = [ ("V", value); ("W", "pre-" ^ value ^ "-post") ]))
+
+let test_both_forms_equal () =
+  let env = [ ("X", "a&b") ] in
+  match
+    ( Config_file.of_text ~env (registry_user_manifest {|"{{X}}"|}),
+      Config_file.of_text ~env (registry_user_manifest {|"{{{X}}}"|}) )
+  with
+  | Ok double, Ok triple ->
+      let registry_user (config : Config_file.t) =
+        Option.bind config.user_service (fun service -> service.registry_user)
+      in
+      check (option string) "{{X}} reads the value" (Some "a&b")
+        (registry_user double);
+      check (option string) "{{{X}}} reads the value" (Some "a&b")
+        (registry_user triple);
+      check bool "the two configs are equal" true (double = triple)
+  | Error message, _
+  | _, Error message ->
+      fail message
+
+let test_unquoted_refused_with_line () =
+  let env = [ ("X", secret) ] in
+  check
+    (result (option string) string)
+    "an unquoted placeholder is refused with its line and the quoted form"
+    (Error
+       "service.registry_user, line 4, column 18: the placeholder for X is not \
+        in quotes, so YAML does not read it as text. Write it in quotes, as \
+        \"{{X}}\".")
+    (read_registry_user ~env "{{X}}");
+  check
+    (result (option string) string)
+    "the same placeholder quoted reads" (Ok (Some secret))
+    (read_registry_user ~env {|"{{X}}"|})
+
+(* The refusal is the same whether or not PORT is set, so the variable plays
+   no part in it. The affirmative arm: the same environment fills PORT into a
+   field that takes a string. *)
+let test_non_text_field_refused () =
+  let yaml =
+    {|service:
+  name: my-app
+  image: registry.example.com/app
+  port: "{{PORT}}"
+  env_vars: {}
+  servers:
+    - ip_address: 1.2.3.4
+
+bondi_server:
+  version: 0.1.0
+|}
+  in
+  let expected =
+    Error
+      "service.port, line 4, column 9: this is not a field that takes a \
+       placeholder (check the spelling)."
+  in
+  let read env = Result.map (fun _ -> ()) (Config_file.of_text ~env yaml) in
+  let env = [ ("PORT", "8080"); ("SECRET", secret) ] in
+  check (result unit string) "refused with PORT set" expected (read env);
+  check (result unit string) "refused with PORT unset" expected
+    (read [ ("SECRET", secret) ]);
+  check
+    (result (option string) string)
+    "PORT fills a field that takes a string" (Ok (Some "8080"))
+    (read_registry_user ~env {|"{{PORT}}"|})
+
+(* The refusal names the mapping holding the key, and is the same whether or
+   not K is set. The affirmative arm: the same environment fills K into a
+   value. *)
+let test_key_placeholder_refused () =
+  let yaml = env_vars_manifest {|"{{K}}": v|} in
+  let expected =
+    Error
+      "service.env_vars, line 5, column 5: a key holds a placeholder. Keys are \
+       read as written and never filled in; write the key itself."
+  in
+  let read env = Result.map (fun _ -> ()) (Config_file.of_text ~env yaml) in
+  check (result unit string) "refused with K set" expected
+    (read [ ("K", secret) ]);
+  check (result unit string) "refused with K unset" expected (read []);
+  check (result string string) "K fills a value" (Ok secret)
+    (read_env_var ~env:[ ("K", secret) ] {|"{{K}}"|})
+
+let test_comment_placeholder_ignored () =
+  let manifest value_line =
+    Printf.sprintf
+      {|# {{UNSET}} in a comment on a line of its own
+service:
+  name: my-app
+  image: registry.example.com/app
+  %s # {{UNSET}} in a comment after a value
+  env_vars: {}
+  servers:
+    - ip_address: 1.2.3.4
+
+bondi_server:
+  version: 0.1.0
+|}
+      value_line
+  in
+  let env = [ ("X", "v") ] in
+  let read yaml =
+    Result.map
+      (fun (service : Config_file.user_service) -> service.registry_user)
+      (service_of ~env yaml)
+  in
+  check
+    (result (option string) string)
+    "a placeholder only in comments is not asked for" (Ok (Some "v"))
+    (read (manifest {|registry_user: "{{X}}"|}));
+  check
+    (result (option string) string)
+    "the same variable in a value is asked for"
+    (Error
+       "bondi.yaml asks for environment variables that are not set. Set them \
+        and run again.\n\
+        UNSET: service.registry_user, line 5, column 18")
+    (read (manifest {|registry_user: "{{UNSET}}"|}))
+
+let test_missing_variables_named_with_location () =
+  let yaml =
+    {|service:
+  name: my-app
+  image: registry.example.com/app
+  registry_user: "{{USER_X}}"
+  registry_pass: "{{PASS_X}}"
+  env_vars:
+    DB: "{{SECRET}}"
+  servers:
+    - ip_address: 1.2.3.4
+
+bondi_server:
+  version: 0.1.0
+|}
+  in
+  check (result unit string) "both missing variables are named, with place"
+    (Error
+       "bondi.yaml asks for environment variables that are not set. Set them \
+        and run again.\n\
+        USER_X: service.registry_user, line 4, column 18\n\
+        PASS_X: service.registry_pass, line 5, column 18")
+    (Result.map
+       (fun _ -> ())
+       (Config_file.of_text ~env:[ ("SECRET", secret) ] yaml))
+
+let test_yaml_parse_error_is_a_value () =
+  check (result unit string) "a parse error is refused, with where it stopped"
+    (Error
+       "bondi.yaml is not valid YAML: did not find expected node content. \
+        Reading stopped at line 1, column 5.")
+    (Result.map
+       (fun _ -> ())
+       (Config_file.of_text ~env:[ ("SECRET", secret) ] "a: ["))
+
+let retired_api_token_refusal =
+  "bondi.yaml declares settings Bondi no longer reads, and a manifest that \
+   declares one does not parse at all. Remove them and run again.\n\
+   bondi_server.api_token: it is no longer read. The orchestrator serves \
+   nothing over the network, so there is no request to authenticate. Remove \
+   the line, and rotate the value if it was ever a real secret -- a credential \
+   that sat in a configuration file is compromised whether or not anything \
+   still reads it."
+
+(* The retired key is refused whether or not T is set, so the operator is not
+   asked to export a variable for a line they must delete. The affirmative
+   arm: the same T in a live field is asked for. *)
+let test_retired_scan_before_substitution () =
+  let manifest token_line =
+    Printf.sprintf "bondi_server:\n  version: 0.1.0\n  %s\n" token_line
+  in
+  let read env yaml =
+    Result.map (fun _ -> ()) (Config_file.of_text ~env yaml)
+  in
+  let retired = manifest {|api_token: "{{T}}"|} in
+  check (result unit string) "refused as retired with T unset"
+    (Error retired_api_token_refusal) (read [] retired);
+  check (result unit string) "refused as retired with T set"
+    (Error retired_api_token_refusal)
+    (read [ ("T", secret) ] retired);
+  check (result unit string) "T in a live field is asked for"
+    (Error
+       "bondi.yaml asks for environment variables that are not set. Set them \
+        and run again.\n\
+        T: bondi_server.version, line 2, column 12")
+    (read [] "bondi_server:\n  version: \"{{T}}\"\n")
+
+(* A retired key is refused as retired whatever else is wrong with the file.
+   An unquoted placeholder is a tree the JSON conversion refuses, and it used to
+   send the read to the shape check first, which named the retired key as a
+   field taking a literal. Decision N. *)
+let test_retired_scan_survives_an_unquoted_placeholder () =
+  let read yaml =
+    Result.map (fun _ -> ()) (Config_file.of_text ~env:[ ("PORT", "22") ] yaml)
+  in
+  let refused_as_retired yaml =
+    match read yaml with
+    | Ok () -> false
+    | Error message ->
+        Bondi_common.String_utils.contains
+          ~needle:"declares settings Bondi no longer reads" message
+  in
+  check bool "an unquoted placeholder on a server port is retired" true
+    (refused_as_retired
+       "service:\n\
+       \  name: web\n\
+       \  image: acme/web\n\
+       \  env_vars: {}\n\
+       \  servers:\n\
+       \    - ip_address: 1.2.3.4\n\
+       \      port: {{PORT}}\n");
+  check bool "an unrelated unquoted placeholder beside a quoted api_token" true
+    (refused_as_retired
+       "bondi_server:\n\
+       \  version: 0.1.0\n\
+       \  api_token: \"{{T}}\"\n\
+       \  extra: {{Y}}\n");
+  check bool "an unquoted placeholder alone is still a shape refusal" false
+    (refused_as_retired "bondi_server:\n  version: 0.1.0\n  extra: {{Y}}\n")
+
+(* A key that is not a scalar and holds no placeholder passes the shape check
+   and is refused by the JSON conversion, which gives no place. The read adds
+   the key's own line and column (Decision D). *)
+let test_non_scalar_key_is_placed () =
+  match
+    Config_file.of_text ~env:[] "service:\n  name: web\n  ? [a, b]\n  : c\n"
+  with
+  | Ok _ -> fail "a sequence used as a key was accepted"
+  | Error message ->
+      check bool "the refusal starts at the key's line and column" true
+        (String.length message > 12 && String.sub message 0 12 = "line 3, colu")
+
+(* The record decoder, reached without the retired-key scan in front of it,
+   holds no field for a retired key, so the key is refused there too rather
+   than decoded into a field nothing reads. The affirmative arm: the same
+   document without the key decodes, so each refusal is the key's doing. *)
+let test_decoder_has_no_retired_fields () =
+  let document ?(bondi_server = "") ?(service = "") ?(server = "") () =
+    Yojson.Safe.from_string
+      (Printf.sprintf
+         {|{"service": {"name": "web", "image": "registry.example.com/app",
+                        "port": 8080, "env_vars": {}%s,
+                        "servers": [{"ip_address": "1.2.3.4"%s}]},
+            "bondi_server": {"version": "0.1.0"%s}}|}
+         service server bondi_server)
+  in
+  let decodes json = Result.is_ok (Config_file.of_yojson json) in
+  check bool "the document without a retired key decodes" true
+    (decodes (document ()));
+  check bool "bondi_server.bind_address is refused" false
+    (decodes (document ~bondi_server:{|, "bind_address": "0.0.0.0"|} ()));
+  check bool "bondi_server.api_token is refused" false
+    (decodes (document ~bondi_server:{|, "api_token": "not-a-real-token"|} ()));
+  check bool "service.drain_grace_period is refused" false
+    (decodes (document ~service:{|, "drain_grace_period": 5|} ()));
+  check bool "a server's port is refused" false
+    (decodes (document ~server:{|, "port": 9|} ()))
+
 let test_read_config_with_cron_jobs () =
   Unix.putenv "REGISTRY_USER" "registry-user";
   Unix.putenv "REGISTRY_PASS" "registry-pass";
@@ -229,75 +668,6 @@ cron_jobs:
                     job.registry_pass;
                   check string "cron job server ip" "1.2.3.4"
                     job.server.ip_address)))
-
-let test_parse_service_with_drain_grace_period () =
-  Unix.putenv "SSH_PRIVATE_KEY_CONTENTS" "ssh-key";
-  Unix.putenv "SSH_PRIVATE_KEY_PASS" "ssh-pass";
-  Unix.putenv "REGISTRY_USER" "registry-user";
-  Unix.putenv "REGISTRY_PASS" "registry-pass";
-  let yaml =
-    {|service:
-  name: my-app
-  image: registry.example.com/app
-  port: 8080
-  drain_grace_period: 5
-  registry_user: "{{REGISTRY_USER}}"
-  registry_pass: "{{REGISTRY_PASS}}"
-  env_vars: {}
-  servers:
-    - ip_address: 1.2.3.4
-      ssh:
-        user: root
-        private_key_contents: "{{SSH_PRIVATE_KEY_CONTENTS}}"
-        private_key_pass: "{{SSH_PRIVATE_KEY_PASS}}"
-
-bondi_server:
-  version: 0.1.0
-|}
-  in
-  with_temp_config yaml (fun () ->
-      match Config_file.read () with
-      | Error message -> fail message
-      | Ok config -> (
-          match config.user_service with
-          | None -> fail "expected service"
-          | Some service ->
-              check (option int) "drain_grace_period" (Some 5)
-                service.drain_grace_period))
-
-let test_parse_service_without_drain_grace_period () =
-  Unix.putenv "SSH_PRIVATE_KEY_CONTENTS" "ssh-key";
-  Unix.putenv "SSH_PRIVATE_KEY_PASS" "ssh-pass";
-  Unix.putenv "REGISTRY_USER" "registry-user";
-  Unix.putenv "REGISTRY_PASS" "registry-pass";
-  let yaml =
-    {|service:
-  name: my-app
-  image: registry.example.com/app
-  port: 8080
-  registry_user: "{{REGISTRY_USER}}"
-  registry_pass: "{{REGISTRY_PASS}}"
-  env_vars: {}
-  servers:
-    - ip_address: 1.2.3.4
-      ssh:
-        user: root
-        private_key_contents: "{{SSH_PRIVATE_KEY_CONTENTS}}"
-        private_key_pass: "{{SSH_PRIVATE_KEY_PASS}}"
-
-bondi_server:
-  version: 0.1.0
-|}
-  in
-  with_temp_config yaml (fun () ->
-      match Config_file.read () with
-      | Error message -> fail message
-      | Ok config -> (
-          match config.user_service with
-          | None -> fail "expected service"
-          | Some service ->
-              check (option int) "drain_grace_period" None
-                service.drain_grace_period))
 
 let test_parse_service_with_deployment_strategy () =
   Unix.putenv "SSH_PRIVATE_KEY_CONTENTS" "ssh-key";
@@ -1124,9 +1494,11 @@ cron_jobs:
       match Config_file.read () with
       | Ok _ -> fail "expected a non-https sink to be rejected"
       | Error message ->
-          check bool "error names the rejected url" true
+          check bool "error does not repeat the rejected url" false
             (Bondi_common.String_utils.contains
-               ~needle:"http://insecure.example.com/hook" message))
+               ~needle:"insecure.example.com/hook" message);
+          check bool "error says the url must use https" true
+            (Bondi_common.String_utils.contains ~needle:"must use https" message))
 
 (* An encrypted private key that nothing can unlock is refused where the
    configuration is read, before any connection is opened. Left to the
@@ -1197,6 +1569,39 @@ let test_encrypted_key_without_passphrase_refused () =
             false
             (Bondi_common.String_utils.contains ~needle:"BEGIN RSA PRIVATE KEY"
                message))
+
+(* A passphrase filled in from the environment arrives as set, newline and all,
+   and a newline is a passphrase [ssh-add] can never be given. The read refuses
+   it, naming the server and the field; the same manifest with the newline
+   gone reads, so the refusal is the newline's. *)
+let test_passphrase_with_control_character_refused_at_read () =
+  let yaml =
+    ssh_identity_yaml
+      (Printf.sprintf
+         {|        user: deploy
+        private_key_contents: "%s"
+        private_key_pass: "{{PASS}}"
+|}
+         encrypted_pem_armour)
+  in
+  let read pass = Config_file.of_text ~env:[ ("PASS", pass) ] yaml in
+  check (result unit string) "a passphrase ending in a newline is refused"
+    (Error
+       "server 10.0.0.1: ssh.private_key_pass holds a line break, and ssh-add \
+        reads a passphrase as one line of text, so the private key in \
+        ssh.private_key_contents cannot be unlocked with it; set the \
+        passphrase without the line break, or remove the key and let ssh use \
+        your own configuration")
+    (Result.map (fun _ -> ()) (read (secret ^ "\n")));
+  match read secret with
+  | Error message ->
+      fail ("the same passphrase without it is refused: " ^ message)
+  | Ok config -> (
+      match Config_file.servers config with
+      | [ { ssh = Some ssh; _ } ] ->
+          check (option string) "the passphrase arrives byte for byte"
+            (Some secret) ssh.private_key_pass
+      | _ -> fail "expected one server with an ssh block")
 
 (* A manifest may decline to carry key material: a developer should not paste a
    private key into a configuration file to use a credential they already hold,
@@ -1977,7 +2382,7 @@ let mk_cron_job name ip : Config_file.cron_job =
     registry_pass = None;
     alert_sinks = None;
     exit_code_severities = None;
-    server = { ip_address = ip; ssh = None; port = None };
+    server = { ip_address = ip; ssh = None };
   }
 
 (* What the manifest declares for one box, by name and in the manifest's order.
@@ -2005,6 +2410,23 @@ let test_declared_for_server () =
 let () =
   run "Config_file"
     [
+      ( "values arrive",
+        [
+          test_case "& arrives" `Quick test_char_arrives_amp;
+          test_case "< arrives" `Quick test_char_arrives_lt;
+          test_case "> arrives" `Quick test_char_arrives_gt;
+          test_case "a double quote arrives" `Quick test_char_arrives_dquote;
+          test_case "a single quote arrives" `Quick test_char_arrives_squote;
+          test_case "a backslash arrives" `Quick test_char_arrives_backslash;
+          test_case "a newline arrives" `Quick test_char_arrives_newline;
+          test_case "a space then # arrives" `Quick test_char_arrives_space_hash;
+          test_case "a colon then space arrives" `Quick
+            test_char_arrives_colon_space;
+          test_case "leading and trailing spaces arrive" `Quick
+            test_char_arrives_edge_spaces;
+          test_case "multi-byte UTF-8 arrives" `Quick test_char_arrives_utf8;
+          test_any_value_arrives;
+        ] );
       ( "images",
         [
           test_case "a bad image is refused, naming the field" `Quick
@@ -2047,6 +2469,30 @@ let () =
       ( "read",
         [
           test_case "reads config with env vars" `Quick test_read_config_success;
+          test_case "of_text reads a quoted placeholder from env" `Quick
+            test_of_text_reads_a_quoted_placeholder;
+          test_case "{{X}} and {{{X}}} give equal configs" `Quick
+            test_both_forms_equal;
+          test_case "an unquoted placeholder is refused with its line" `Quick
+            test_unquoted_refused_with_line;
+          test_case "a placeholder in a field taking no string is refused"
+            `Quick test_non_text_field_refused;
+          test_case "a placeholder in a key is refused" `Quick
+            test_key_placeholder_refused;
+          test_case "a placeholder in a comment is not asked for" `Quick
+            test_comment_placeholder_ignored;
+          test_case "every missing variable is named with its place" `Quick
+            test_missing_variables_named_with_location;
+          test_case "a YAML parse error is a value" `Quick
+            test_yaml_parse_error_is_a_value;
+          test_case "a retired key is refused before any variable is asked for"
+            `Quick test_retired_scan_before_substitution;
+          test_case "a retired key is named beside an unquoted placeholder"
+            `Quick test_retired_scan_survives_an_unquoted_placeholder;
+          test_case "a non-scalar key is placed" `Quick
+            test_non_scalar_key_is_placed;
+          test_case "the decoder holds no retired field" `Quick
+            test_decoder_has_no_retired_fields;
           test_case "reads config with cron jobs" `Quick
             test_read_config_with_cron_jobs;
           test_case "reads cron-only config" `Quick test_read_config_cron_only;
@@ -2054,10 +2500,6 @@ let () =
             test_cron_job_network_parses;
           test_case "cron job network absent parses" `Quick
             test_cron_job_network_absent_parses;
-          test_case "parses service with drain_grace_period" `Quick
-            test_parse_service_with_drain_grace_period;
-          test_case "parses service without drain_grace_period" `Quick
-            test_parse_service_without_drain_grace_period;
           test_case "parses service with deployment_strategy" `Quick
             test_parse_service_with_deployment_strategy;
           test_case "parses service with health_timeout and poll_interval"
@@ -2135,6 +2577,9 @@ let () =
           test_case
             "an encrypted key with an empty passphrase is refused by name"
             `Quick test_encrypted_key_without_passphrase_refused;
+          test_case
+            "a filled-in passphrase holding a newline is refused by server"
+            `Quick test_passphrase_with_control_character_refused_at_read;
           test_case "a manifest with no private key parses" `Quick
             test_manifest_with_no_private_key_parses;
         ] );

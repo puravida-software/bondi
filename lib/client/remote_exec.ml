@@ -469,9 +469,9 @@ let with_written_file ~path ~contents f =
           f ()))
 
 let with_temp_key contents f =
-  let decoded = Private_key.decode contents in
+  let staged = Private_key.staged contents in
   let path = Filename.temp_file "bondi-key-" ".pem" in
-  with_written_file ~path ~contents:decoded (fun () -> f path)
+  with_written_file ~path ~contents:staged (fun () -> f path)
 
 (* [ssh] looks for the public half of an identity beside it, under this name and
    no other, which is why the path is derived rather than chosen. *)

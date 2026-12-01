@@ -104,7 +104,7 @@ let cron_job name ip_address : Bondi_client.Config_file.cron_job =
     registry_pass = None;
     alert_sinks = None;
     exit_code_severities = None;
-    server = { ip_address; ssh = None; port = None };
+    server = { ip_address; ssh = None };
   }
 
 (* Server A is set up with the names the manifest declares for A. A job the

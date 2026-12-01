@@ -123,6 +123,32 @@ let armoured_body_that_is_not_base64 () =
     (Error Private_key.Body_not_base64)
     (Private_key.encryption (fixture "armoured_body_not_base64.key"))
 
+(* --- The staged file ---
+
+   OpenSSH refuses a key file whose closing armour line is not followed by a
+   newline, as "invalid format", and [export VAR="$(cat key)"] -- the usual way
+   a key reaches a template variable -- strips exactly that newline. Whether
+   ssh-add then loads the staged file is asserted against a real one in
+   test/ssh_real_sshd; these cases pin the bytes. *)
+
+let without_final_newline key = String.sub key 0 (String.length key - 1)
+
+let a_key_missing_its_final_newline_is_staged_with_it () =
+  let key = fixture "openssh_aes256_ctr.key" in
+  check string "the fixture itself ends in a newline" "\n"
+    (String.sub key (String.length key - 1) 1);
+  check string "the newline is put back, and nothing else changes" key
+    (Private_key.staged (without_final_newline key))
+
+(* The guard on the case above: an implementation that appended a newline
+   whatever it was handed would pass it, and would stage every key that already
+   had one with a blank line after its armour. *)
+let a_key_ending_in_a_newline_is_staged_byte_identical () =
+  let key = fixture "openssh_aes256_ctr.key" in
+  check string "verbatim, unchanged" key (Private_key.staged key);
+  check string "base64-wrapped, staged as exactly the key it wraps" key
+    (Private_key.staged (fixture "openssh_aes256_ctr_base64.key"))
+
 (* --- The resolution ---
 
    A passphrase is abstract, so an expectation cannot be written as a literal
@@ -137,6 +163,8 @@ let pp_refusal formatter = function
         cipher
   | Private_key.Unreadable_body { detail } ->
       Format.fprintf formatter "Unreadable_body { detail = %S }" detail
+  | Private_key.Passphrase_has_line_break ->
+      Format.pp_print_string formatter "Passphrase_has_line_break"
 
 let equal_refusal left right =
   match (left, right) with
@@ -145,8 +173,11 @@ let equal_refusal left right =
       String.equal left.cipher right.cipher
   | Private_key.Unreadable_body left, Private_key.Unreadable_body right ->
       String.equal left.detail right.detail
+  | Private_key.Passphrase_has_line_break, Private_key.Passphrase_has_line_break
+    ->
+      true
   | ( ( Private_key.Encrypted_without_passphrase _
-      | Private_key.Unreadable_body _ ),
+      | Private_key.Unreadable_body _ | Private_key.Passphrase_has_line_break ),
       _ ) ->
       false
 
@@ -296,7 +327,7 @@ let armoured_key_with_an_unreadable_body_is_refused () =
        ~contents:(Some (fixture "openssh_truncated.key"))
        ~passphrase:(Some fixture_passphrase))
 
-(* The shape the incident arrives in. A multi-line key substituted into a
+(* The shape the incident arrives in. A multi-line key written straight into a
    double-quoted YAML scalar is flow-folded: every newline becomes a space, the
    armour and the body run together on one line, and every line the reader then
    sees begins with the armour dashes -- so the body it recovers is empty and
@@ -366,9 +397,10 @@ let refusal_names_server_field_and_cipher () =
     (Bondi_common.String_utils.contains ~needle:fixture_passphrase message)
 
 (* The other refusal. It has a different remedy to name -- nothing is wrong with
-   the passphrase and setting one would not help -- so it names the two
-   encodings that survive substitution, because the value that reaches here was
-   usually a key that was intact when it was exported. *)
+   the passphrase and setting one would not help -- so it names the three ways
+   of carrying a multi-line key that YAML does not fold, because the value that
+   reaches here was usually a key that was intact before it was written into
+   the manifest. *)
 let unreadable_refusal_names_the_reason_and_the_encodings () =
   let message =
     Private_key.refusal_message ~server:"1.2.3.4"
@@ -379,11 +411,83 @@ let unreadable_refusal_names_the_reason_and_the_encodings () =
   check string "the refusal says what could not be read and what to do instead"
     "server 1.2.3.4: the private key in ssh.private_key_contents has PEM \
      armour around a body this client cannot read -- the body between the \
-     armour markers is not base64; a key substituted into a quoted scalar is \
-     folded onto one line and stops being a key, so carry it base64-encoded or \
-     as a block scalar, or remove the key and let ssh use your own \
-     configuration"
+     armour markers is not base64; a key written across lines inside a quoted \
+     scalar is folded onto one line and stops being a key, so fill it in from \
+     a variable, carry it base64-encoded or write it as a block scalar, or \
+     remove the key and let ssh use your own configuration"
     message
+
+(* A passphrase shaped like a real secret, holding the characters a renderer or
+   a quoting rule might trip on. It unlocks nothing; what matters is that it is
+   given intact where it is accepted and appears nowhere where it is refused. *)
+let secret_shaped_passphrase = "a&b<\"c\\d"
+
+(* [ssh-add] reads a passphrase from its helper as one line, so a newline or a
+   carriage return in one is a passphrase that can never be typed: left to the
+   agent it is reported as a wrong passphrase, which names neither the field
+   nor the cause. It is refused where the key is read instead. The sentence is
+   compared whole, which is what shows the passphrase is not in it. *)
+let passphrase_with_control_character_refused () =
+  List.iter
+    (fun (label, control) ->
+      check resolution
+        (Printf.sprintf "a passphrase holding %s is refused" label)
+        (Private_key.Refused { reason = Private_key.Passphrase_has_line_break })
+        (Private_key.identity
+           ~contents:(Some (fixture "openssh_aes256_ctr.key"))
+           ~passphrase:(Some (secret_shaped_passphrase ^ control))))
+    [ ("a newline", "\n"); ("a carriage return", "\r") ];
+  check string "the refusal names the server and the field, and nothing else"
+    "server 1.2.3.4: ssh.private_key_pass holds a line break, and ssh-add \
+     reads a passphrase as one line of text, so the private key in \
+     ssh.private_key_contents cannot be unlocked with it; set the passphrase \
+     without the line break, or remove the key and let ssh use your own \
+     configuration"
+    (Private_key.refusal_message ~server:"1.2.3.4"
+       ~reason:Private_key.Passphrase_has_line_break)
+
+(* The same key with passphrases holding no line break: each reaches the
+   agent exactly as written, so the refusal above is the line break's
+   and not the key's or the other characters'. *)
+let passphrase_without_control_character_accepted () =
+  List.iter
+    (fun value ->
+      match
+        Private_key.identity
+          ~contents:(Some (fixture "openssh_aes256_ctr.key"))
+          ~passphrase:(Some value)
+      with
+      | Private_key.Own_agent { passphrase } ->
+          check string "the agent is given the passphrase as written" value
+            (Private_key.expose_to_askpass passphrase)
+      | (Private_key.Ambient | Private_key.Staged_key | Private_key.Refused _)
+        as resolved ->
+          failf "expected an agent of its own, got %a" pp_identity resolved)
+    [ "a&b\"c\\d"; secret_shaped_passphrase; "a\tb" ]
+
+(* Only the line break is refused beside an unencrypted key too -- never: the
+   passphrase is not read there (Decision P), so a newline in it changes
+   nothing. *)
+let newline_passphrase_beside_unencrypted_key_is_not_refused () =
+  check resolution "a newline passphrase with a key that needs none is ignored"
+    Private_key.Staged_key
+    (Private_key.identity
+       ~contents:(Some (fixture "openssh_unencrypted.key"))
+       ~passphrase:(Some "a\nb"))
+
+(* [staged]'s two edges. A value with no armour has nothing to fix and passes
+   through as decoded. A key whose last byte is a lone carriage return does not
+   end in a newline, so one is added after it: the file ends CR LF, which
+   OpenSSH reads as a line end. *)
+let staged_leaves_a_value_with_no_armour_alone () =
+  let contents = fixture "no_armour.key" in
+  check string "no armour, no change" contents (Private_key.staged contents)
+
+let staged_adds_a_newline_after_a_lone_carriage_return () =
+  let key = fixture "openssh_aes256_ctr.key" in
+  let without_newline = String.sub key 0 (String.length key - 1) in
+  check string "CR LF, not a bare CR" (without_newline ^ "\r\n")
+    (Private_key.staged (without_newline ^ "\r"))
 
 let () =
   run "Private_key"
@@ -404,6 +508,13 @@ let () =
             unarmoured_value_has_no_armour;
           test_case "armour around a non-base64 body is unreadable as such"
             `Quick armoured_body_that_is_not_base64;
+        ] );
+      ( "staging a key",
+        [
+          test_case "a key missing its final newline is staged with it" `Quick
+            a_key_missing_its_final_newline_is_staged_with_it;
+          test_case "a key ending in a newline is staged byte-identical" `Quick
+            a_key_ending_in_a_newline_is_staged_byte_identical;
         ] );
       ( "resolving an identity",
         [
@@ -430,5 +541,15 @@ let () =
             `Quick refusal_names_server_field_and_cipher;
           test_case "an unreadable body is refused in its own words" `Quick
             unreadable_refusal_names_the_reason_and_the_encodings;
+          test_case "a passphrase holding a line break is refused" `Quick
+            passphrase_with_control_character_refused;
+          test_case "a passphrase holding none reaches the agent as written"
+            `Quick passphrase_without_control_character_accepted;
+          test_case "a newline passphrase beside an unencrypted key is ignored"
+            `Quick newline_passphrase_beside_unencrypted_key_is_not_refused;
+          test_case "staged leaves a value with no armour alone" `Quick
+            staged_leaves_a_value_with_no_armour_alone;
+          test_case "staged adds a newline after a lone carriage return" `Quick
+            staged_adds_a_newline_after_a_lone_carriage_return;
         ] );
     ]

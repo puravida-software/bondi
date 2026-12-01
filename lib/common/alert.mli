@@ -73,8 +73,9 @@ type sink
     is a valid RFC-1123 hostname, parsed once at construction. *)
 
 (** Why a sink URL was rejected. [Not_https] and [Invalid_url] carry the
-    offending URL; [Empty_url] carries nothing. A host that is not a valid
-    hostname is reported as [Invalid_url]. *)
+    offending URL, which {!sink_error_to_string} never prints; [Empty_url]
+    carries nothing. A host that is not a valid hostname is reported as
+    [Invalid_url]. *)
 type sink_error = Empty_url | Not_https of string | Invalid_url of string
 
 val sink_of_string : string -> (sink, sink_error) result

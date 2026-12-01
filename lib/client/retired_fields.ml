@@ -51,8 +51,8 @@ let api_token_advice =
    file is compromised whether or not anything still reads it."
 
 let server_port_advice =
-  "it is no longer read. Nothing dials a server directly any more, so there is \
-   no port for it to name. Remove the line. This is not the port under \
+  "it is no longer read. Nothing dials the orchestrator's port any more, and \
+   this was never the SSH port. Remove the line. This is not the port under \
    service, which is the port your own container listens on and is read on \
    every deploy."
 

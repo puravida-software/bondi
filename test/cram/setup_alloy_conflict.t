@@ -130,10 +130,9 @@ succeeds, so the failure is genuinely mid-plan.
   $ chmod +x "$ROOT/bin/ssh"
   $ export PATH="$ROOT/bin:$PATH"
 
-Port 9 is the discard port and nothing listens on it, so the orchestrator's own
-HTTP source is refused immediately rather than waited out. The stub answers
-nothing for the three reads the report takes off the host, so every row below
-reads as not found — which is what a host this run never reached looks like.
+The stub answers nothing for the three reads the report takes off the host,
+so every row below reads as not found — which is what a host this run never
+reached looks like.
 
   $ export SSH_ARGV_LOG="$PWD/ssh-argv.log"
   $ : > "$SSH_ARGV_LOG"
@@ -145,7 +144,6 @@ reads as not found — which is what a host this run never reached looks like.
   >   env_vars: {}
   >   servers:
   >     - ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"
@@ -233,7 +231,6 @@ never declared it.
   >   env_vars: {}
   >   servers:
   >     - ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"
@@ -270,7 +267,6 @@ correction is reported beside the failure rather than lost with it.
   >   env_vars: {}
   >   servers:
   >     - ip_address: 127.0.0.1
-  >       port: 9
   >       ssh:
   >         user: deploy
   >         private_key_contents: "not-a-real-key"

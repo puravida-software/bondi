@@ -84,7 +84,6 @@ let mk_service name : Config_file.user_service =
     registry_pass = None;
     env_vars = [];
     servers = [];
-    drain_grace_period = None;
     deployment_strategy = None;
     health_timeout = None;
     poll_interval = None;
@@ -104,7 +103,7 @@ let mk_cron_job name image ip : Config_file.cron_job =
     registry_pass = None;
     alert_sinks = None;
     exit_code_severities = None;
-    server = { ip_address = ip; ssh = None; port = None };
+    server = { ip_address = ip; ssh = None };
   }
 
 let mk_component ~name ~image_name ~tag ~status ~restart_count ~created_at :
@@ -467,7 +466,6 @@ let gated_server : Config_file.server =
           private_key_contents = Some "KEY";
           private_key_pass = None;
         };
-    port = None;
   }
 
 let gated_config = mk_config ~user_service:(mk_service "myapp") ()

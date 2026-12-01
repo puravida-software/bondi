@@ -145,9 +145,77 @@ let test_service_drain_grace_period_retired () =
   says_nothing_about ~what:"the service's own port" ~needle:"service.port"
     message
 
+(* Through the read itself, as a command reads [bondi.yaml]. Every retired key
+   is declared at once, under each block that can hold one. The token's value
+   is shaped like a credential and the environment holds another, and the
+   whole message is compared, so a refusal that echoed either would not match.
+*)
+let test_read_refuses_every_retired_field () =
+  let yaml =
+    {|service:
+  name: web
+  image: acme/web
+  port: 8080
+  env_vars: {}
+  drain_grace_period: 5
+  servers:
+    - ip_address: 10.0.0.1
+      port: 22
+bondi_server:
+  version: 0.1.0
+  bind_address: 0.0.0.0
+  api_token: "s3cr&t<\"\\x"
+cron_jobs:
+  - name: nightly
+    image: acme/job
+    schedule: "0 3 * * *"
+    server:
+      ip_address: 10.0.0.2
+      port: 22
+|}
+  in
+  let expected =
+    String.concat "\n"
+      [
+        "bondi.yaml declares settings Bondi no longer reads, and a manifest \
+         that declares one does not parse at all. Remove them and run again.";
+        "bondi_server.bind_address: it is no longer read. The orchestrator \
+         serves nothing over the network, so there is no socket to bind. \
+         Remove the line.";
+        "bondi_server.api_token: it is no longer read. The orchestrator serves \
+         nothing over the network, so there is no request to authenticate. \
+         Remove the line, and rotate the value if it was ever a real secret -- \
+         a credential that sat in a configuration file is compromised whether \
+         or not anything still reads it.";
+        "service.drain_grace_period: it is no longer read. A blue-green deploy \
+         stops the old container while it is still attached to the network, \
+         and waits for no drain. Remove the line.";
+        "service.servers[0].port: it is no longer read. Nothing dials the \
+         orchestrator's port any more, and this was never the SSH port. Remove \
+         the line. This is not the port under service, which is the port your \
+         own container listens on and is read on every deploy.";
+        "cron_jobs[0].server.port: it is no longer read. Nothing dials the \
+         orchestrator's port any more, and this was never the SSH port. Remove \
+         the line. This is not the port under service, which is the port your \
+         own container listens on and is read on every deploy.";
+      ]
+  in
+  check (result unit string) "the read refuses, naming every retired key"
+    (Error expected)
+    (Result.map
+       (fun _ -> ())
+       (Bondi_client.Config_file.of_text
+          ~env:[ ("SECRET", "s3cr&t<\"\\y") ]
+          yaml))
+
 let () =
   run "retired fields"
     [
+      ( "the read",
+        [
+          test_case "the read refuses every retired field, naming each" `Quick
+            test_read_refuses_every_retired_field;
+        ] );
       ( "a retired key is refused by name",
         [
           test_case "a declared bind_address is named" `Quick

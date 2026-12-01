@@ -103,11 +103,13 @@ Key fields:
 | `traefik.acme_email` | Email for Let's Encrypt certificate notifications. |
 | `traefik.acme_ca_server` | Optional. The ACME directory URL Traefik orders its TLS certificates from. Omit it to use Let's Encrypt production. Set it to use another ACME server, for example Let's Encrypt staging on a test box: `https://acme-staging-v02.api.letsencrypt.org/directory`. It must be an absolute `https://` URL that names a host; any other value is refused when `bondi.yaml` is read. A change takes effect when Traefik is redeployed, under either deployment strategy — see [Redeploying Traefik](#redeploying-traefik). |
 | `bondi_server.version` | Version of the bondi-orchestrator image to run on the server. |
-| `servers[].port` | Accepted and ignored — setting it changes nothing. Nothing dials the orchestrator any more; `bondi deploy` and `bondi status` run the server's subcommands inside its container over SSH, and `bondi setup` publishes no host port for any orchestrator it creates — a container an older Bondi created may still publish one until a version bump makes `bondi setup` replace it. The field is still accepted so that a `bondi.yaml` written before that change keeps parsing. Not to be confused with `service.port` above. |
-| `bondi_server.bind_address` | Accepted and ignored — setting it changes nothing, and `bondi setup` and `bondi deploy` each print a line on stderr saying so. The orchestrator serves no HTTP, so there is no socket to bind. The field is still accepted so that a `bondi.yaml` written before that change keeps parsing; removal is planned, so remove it from your `bondi.yaml`. |
-| `bondi_server.api_token` | Accepted and ignored — setting it changes nothing, and `bondi setup` and `bondi deploy` each print a line on stderr saying so. The orchestrator serves no HTTP, so there is no request to authenticate. The field is still accepted so that a `bondi.yaml` written before that change keeps parsing; removal is planned. Remove it from your `bondi.yaml`, and rotate it if it was ever a real secret — a credential that sat in a configuration file is compromised whether or not anything still reads it. |
+| `servers[].port` | Retired, and refused. Nothing dials the orchestrator any more; `bondi deploy` and `bondi status` run the server's subcommands inside its container over SSH, and `bondi setup` publishes no host port for any orchestrator it creates — a container an older Bondi created may still publish one until a version bump makes `bondi setup` replace it. Remove the line. Not to be confused with `service.port` above. |
+| `bondi_server.bind_address` | Retired, and refused. The orchestrator serves no HTTP, so there is no socket to bind. Remove the line. |
+| `bondi_server.api_token` | Retired, and refused. The orchestrator serves no HTTP, so there is no request to authenticate. Remove the line, and rotate the value if it was ever a real secret — a credential that sat in a configuration file is compromised whether or not anything still reads it. |
 
-These deprecation notices go to stderr, and so does the `service.port` notice described in [A service with no proxy](#a-service-with-no-proxy). Stdout carries none of them, so a script reading `bondi setup`'s or `bondi deploy`'s stdout never sees one.
+A `bondi.yaml` that declares a retired field is refused when it is read, before any server is contacted. Every command that reads the file exits 1 with one message naming each retired field it declares and what to do about it, so you can remove them all in one pass.
+
+The `service.port` notice described in [A service with no proxy](#a-service-with-no-proxy) goes to stderr. Stdout doesn't carry it, so a script reading `bondi deploy`'s stdout never sees it.
 
 ### A service with no proxy
 
@@ -197,9 +199,9 @@ Bondi raises an `ssh-agent` of its own for the run, loads the key into it with t
 
 `private_key_contents` accepts the key base64-encoded or verbatim, and reads either without being told which. Which of the two you may use depends on how the key reaches the file.
 
-**Through a `{{...}}` template variable, base64-encode it.** The substitution is made over the YAML *text* before it is parsed, so a multi-line PEM dropped into the quoted scalar `private_key_contents: "{{SSH_PRIVATE_KEY_CONTENTS}}"` is folded by YAML onto one line: every newline becomes a space, the armour runs into the body, and what arrives is no longer a key. Base64 is a single line and has nothing to fold.
+**Through a `{{...}}` template variable, either form works.** The variable is filled in after the YAML is parsed, so a multi-line PEM in `private_key_contents: "{{SSH_PRIVATE_KEY_CONTENTS}}"` arrives with its newlines. `export SSH_PRIVATE_KEY_CONTENTS="$(cat ~/.ssh/my_server_key)"` is enough: the shell drops the newline after the key's last line, and Bondi puts it back before it hands the key to `ssh`. A key that already ends in a newline is used exactly as given. A base64-encoded key, `"$(base64 -w0 < ~/.ssh/my_server_key)"`, works too.
 
-**Verbatim only as a block scalar written into the manifest itself**, where YAML keeps the newlines:
+**Verbatim as a block scalar written into the manifest itself**, where YAML keeps the newlines:
 
 ```yaml
         private_key_contents: |
@@ -212,14 +214,27 @@ Bondi raises an `ssh-agent` of its own for the run, loads the key into it with t
 
 **An encrypted key with an empty `private_key_pass` is refused before anything is dialled.** An OpenSSH key file states its own cipher in cleartext, so Bondi can tell that the key cannot sign without a passphrase, and it stops there — naming the server, both fields and the cipher. Left to the connection, `ssh` would offer the key, the host would accept it, and the signature that never arrives would be reported as the *host's* authorization failure, which is someone else's verdict on a fault that is entirely local.
 
-The `{{...}}` syntax in the examples above is a template variable — Bondi replaces it with the value of the corresponding environment variable at runtime. This keeps secrets out of the config file. Export the variables before running any Bondi command:
+**A passphrase holding a line break is refused beside an encrypted key.** `ssh-add` reads a passphrase as one line of text and OpenSSH cuts it at the first carriage return or line feed, so a passphrase holding either could never unlock the key, and the failure would say only that the passphrase was wrong. Bondi refuses it before anything is dialled, naming the server and never printing the passphrase. Beside an unencrypted key, or with no key, the passphrase is never used, so it isn't checked.
+
+The `{{...}}` syntax in the examples above is a template variable — Bondi fills it in with the value of the environment variable of the same name when it reads `bondi.yaml`. This keeps secrets out of the config file. Export the variables before running any Bondi command:
 
 ```bash
-export SSH_PRIVATE_KEY_CONTENTS="$(base64 -w0 < ~/.ssh/my_server_key)"
+export SSH_PRIVATE_KEY_CONTENTS="$(cat ~/.ssh/my_server_key)"
 export SSH_PRIVATE_KEY_PASS="my-key-passphrase"
 ```
 
-Note that the substitution is made over the whole file before it is parsed, commented-out lines included: a `{{VAR}}` you have commented out still has to be exported.
+Variables are filled in after `bondi.yaml` is parsed, into quoted values only, so a value arrives exactly as it was set: `&`, `<`, `>`, quotes, `\`, ` #` and newlines included. `{{NAME}}` and `{{{NAME}}}` mean the same thing. A variable can be the whole of a value or part of one (`"https://example.com/{{TOKEN}}"`). A `{{NAME}}` in a comment is ignored, and its variable doesn't have to be exported.
+
+Each of these is refused when `bondi.yaml` is read, with exit 1 and before any server is contacted:
+
+- An unquoted placeholder. Write `registry_pass: "{{REGISTRY_PASS}}"`, not `registry_pass: {{REGISTRY_PASS}}`. The refusal names the line and says how to quote it.
+- A placeholder in a key, or in a field that isn't a string, such as `port` or `read_only`. Those take a literal value.
+- Any other `{{...}}` syntax.
+- A variable that isn't set. Every missing variable is named at once, with the field and line that use it.
+
+A refusal for a placeholder names variables, fields and lines. It never prints a value, and neither does the refusal of an alert sink URL. Some other refusals, such as a malformed image reference, still repeat what was written.
+
+`{{` always opens a placeholder and cannot be written literally. A value that needs it, such as a Go-template `--format` string, can't be put in a text field of `bondi.yaml`.
 
 ### Environment variables
 
@@ -619,7 +634,7 @@ service:
 | `health_timeout` | `120` | Maximum seconds to wait for the new container to become healthy. If exceeded, Bondi rolls back. |
 | `poll_interval` | `1` | Seconds between health check polls. |
 
-> **Retired:** `drain_grace_period` no longer has any effect. Bondi used to detach the old container from the network and wait this many seconds before stopping it. Detaching it did not take it out of Traefik's routing, and it cut the container off from DNS and its database while it was still serving. The old container is now stopped while still attached, after the fixed 3-second wait described above, which is not configurable. A `bondi.yaml` that still sets the field is ignored for now: `bondi deploy` prints a warning on stderr saying so. A later release will refuse the field instead, so remove it from your `bondi.yaml`.
+> **Retired:** `drain_grace_period` no longer has any effect. Bondi used to detach the old container from the network and wait this many seconds before stopping it. Detaching it did not take it out of Traefik's routing, and it cut the container off from DNS and its database while it was still serving. The old container is now stopped while still attached, after the fixed 3-second wait described above, which is not configurable. A `bondi.yaml` that still sets the field is refused when it is read, naming it. Remove the line.
 
 ### Retried requests
 

@@ -64,16 +64,13 @@ nothing wherever they were.
   $ grep -c '^        user: root' bondi.yaml
   2
 
-The generated file is one Bondi can read. Every placeholder it names is
-supplied first: the template is rendered from the environment before it is
-parsed, and that rendering does not skip commented lines, so the three
-placeholders that only appear in commented-out example sections have to be set
-as well. The target named here is one the template never writes, so the read
-runs to completion -- the ssh identity check included -- and the run stops at
-the target rather than at the file.
+The generated file is one Bondi can read. The two placeholders it fills in
+are supplied first. The ones that appear only in commented-out example
+sections are never read, so they are not set. The target named here is one the
+template never writes, so the read runs to completion -- the ssh identity check
+included -- and the run stops at the target rather than at the file.
 
-  $ REGISTRY_USER=someone REGISTRY_PASS=secret SOME_PASSWORD=secret \
-  >   GRAFANA_INSTANCE_ID=id GRAFANA_API_KEY=key \
+  $ REGISTRY_USER=someone REGISTRY_PASS=secret \
   >   bondi-client deploy not-a-service:v1 2>&1
   Deployment process initiated...
   Unknown deployment target: not-a-service

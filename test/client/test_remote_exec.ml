@@ -161,7 +161,7 @@ let test_command_failure_still_names_the_command () =
           { code = 255; output = "  Connection closed by 10.0.0.1 port 22 \n" }))
 
 let server_without_ssh : Bondi_client.Config_file.server =
-  { ip_address = "10.0.0.1"; ssh = None; port = None }
+  { ip_address = "10.0.0.1"; ssh = None }
 
 let server_with_ssh : Bondi_client.Config_file.server =
   {
@@ -173,7 +173,6 @@ let server_with_ssh : Bondi_client.Config_file.server =
           private_key_contents = Some "KEY";
           private_key_pass = None;
         };
-    port = None;
   }
 
 (* A server with no [ssh] block is a source that cannot be consulted, which is a
@@ -221,7 +220,6 @@ let unroutable_server : Bondi_client.Config_file.server =
           private_key_contents = Some "KEY";
           private_key_pass = None;
         };
-    port = None;
   }
 
 (* The classifier was decided on statuses this test suite made up, and the
@@ -1064,7 +1062,6 @@ let encrypted_key_with_no_passphrase : Bondi_client.Config_file.server =
              field, which is a different thing to have refused. *)
           private_key_pass = Some "";
         };
-    port = None;
   }
 
 let test_a_key_that_cannot_sign_is_refused_before_anything_is_dialled () =
@@ -1097,7 +1094,6 @@ let server_without_a_declared_key : Bondi_client.Config_file.server =
           private_key_contents = None;
           private_key_pass = None;
         };
-    port = None;
   }
 
 (* The words one call was spawned with. The count is asserted before any of them

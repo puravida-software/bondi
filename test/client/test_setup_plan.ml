@@ -6,7 +6,6 @@ module Setup = Bondi_client.Cmd.Setup
 module Status_cmd = Bondi_client.Cmd.Status
 module Setup_phases = Bondi_client.Setup_phases
 module Crontab_listing = Bondi_client.Crontab_listing
-module Deprecations = Bondi_client.Deprecations
 module Cron_removal = Bondi_client.Cron_removal
 module Confirmation = Bondi_client.Confirmation
 module Cron_payload = Bondi_client.Cron_payload
@@ -204,7 +203,7 @@ let indices_where predicate actions =
       if predicate action then Some index else None)
 
 let minimal_server =
-  { Config_file.ip_address = "1.2.3.4"; Config_file.ssh = None; port = None }
+  { Config_file.ip_address = "1.2.3.4"; Config_file.ssh = None }
 
 let minimal_user_service =
   {
@@ -215,7 +214,6 @@ let minimal_user_service =
     Config_file.registry_pass = None;
     Config_file.env_vars = [];
     Config_file.servers = [ minimal_server ];
-    Config_file.drain_grace_period = None;
     Config_file.deployment_strategy = None;
     Config_file.health_timeout = None;
     Config_file.poll_interval = None;
@@ -238,8 +236,7 @@ let make_config ?(alloy = None) ?(managed_containers = None) ?(traefik = None)
     ~user_service ~cron_jobs ~version () =
   {
     Config_file.user_service;
-    Config_file.bondi_server =
-      { Config_file.version; bind_address = None; api_token = None };
+    Config_file.bondi_server = { Config_file.version };
     Config_file.traefik;
     Config_file.cron_jobs;
     Config_file.alloy;
@@ -3553,7 +3550,6 @@ let unroutable_server : Config_file.server =
           private_key_contents = Some "KEY";
           private_key_pass = None;
         };
-    port = None;
   }
 
 (* The private key's time on disk is a decision per server rather than per
@@ -3765,29 +3761,6 @@ let test_restart_policy_reports_the_divergence_it_corrected () =
                 (contains ~needle:"was restart policy no" rendered);
               check bool "and the policy this run applied" true
                 (contains ~needle:"applied unless-stopped" rendered)))
-
-(* What the client says about configuration it still parses and no longer acts
-   on. [setup] is a command that acts on the file, so it says it; the wording
-   itself is pinned once, at the surface, by this command's cram session rather
-   than a second time here.
-
-   What is pinned here is the composition: what setup says is what the fields it
-   was handed say, so a call that reached for some other configuration -- or for
-   a hand-written sentence of its own -- is a failure. The first arm is on the
-   same fixture and proves that configuration has something to say, which is
-   what makes the last arm's silence a configuration declaring neither rather
-   than a fixture that reaches nothing. *)
-let test_a_declared_bind_address_reaches_setups_output () =
-  let declared : Config_file.t =
-    Client_fixtures.mk_config ~bind_address:"0.0.0.0" ()
-  in
-  check bool "the fixture declares something to say" true
-    (Deprecations.messages declared.bondi_server <> []);
-  check (list string) "what setup says is what the declared fields say"
-    (Deprecations.messages declared.bondi_server)
-    (Setup.deprecation_notices declared);
-  check (list string) "a configuration declaring neither says nothing" []
-    (Setup.deprecation_notices (Client_fixtures.mk_config ()))
 
 (* The flag is spelled out rather than built from [Builtin_spec.label], so the
    label key the running boxes carry is pinned here as a literal: a renamed
@@ -4723,11 +4696,6 @@ let () =
             test_kept_alloy_with_a_missing_file_is_replaced;
         ] );
       ("order", [ test_case "action order" `Quick test_plan_action_order ]);
-      ( "deprecation notices",
-        [
-          test_case "a declared bind_address reaches setup's output" `Quick
-            test_a_declared_bind_address_reaches_setups_output;
-        ] );
       ( "cron docker",
         [
           test_case "required when cron jobs are declared" `Quick

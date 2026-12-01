@@ -16,7 +16,6 @@
   cmdliner
   base64
   unix
-  mustache
   yaml
   yojson
   ppx_deriving_yojson)

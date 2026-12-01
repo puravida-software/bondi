@@ -2,7 +2,6 @@ open Alcotest
 module Deploy = Bondi_client.Cmd.Deploy
 module Config_file = Bondi_client.Config_file
 module Alert = Bondi_common.Alert
-module Deprecations = Bondi_client.Deprecations
 
 let result_testable ok_t =
   testable
@@ -56,7 +55,7 @@ let composed = function
 let mk_config ?user_service ?cron_jobs () : Config_file.t =
   {
     user_service;
-    bondi_server = { version = "0.1.0"; bind_address = None; api_token = None };
+    bondi_server = { version = "0.1.0" };
     traefik = None;
     cron_jobs;
     alloy = None;
@@ -72,7 +71,6 @@ let mk_service name : Config_file.user_service =
     registry_pass = None;
     env_vars = [];
     servers = [];
-    drain_grace_period = None;
     deployment_strategy = None;
     health_timeout = None;
     poll_interval = None;
@@ -104,7 +102,7 @@ let mk_cron_job ?network ?alert_sinks ?exit_code_severities name ip :
     registry_pass = None;
     alert_sinks;
     exit_code_severities;
-    server = { ip_address = ip; ssh = None; port = None };
+    server = { ip_address = ip; ssh = None };
   }
 
 let test_validate_deployments_valid () =
@@ -182,9 +180,7 @@ let test_cron_jobs_for_server_refuses_a_tag_that_composes_no_reference () =
         message
 
 let test_payload_for_refuses_a_tag_that_composes_no_reference () =
-  let server : Config_file.server =
-    { ip_address = "10.0.0.5"; ssh = None; port = None }
-  in
+  let server : Config_file.server = { ip_address = "10.0.0.5"; ssh = None } in
   let config =
     mk_config ~user_service:{ (mk_service "web") with servers = [ server ] } ()
   in
@@ -484,7 +480,7 @@ let test_deploy_payload_includes_logs_flag () =
    mount is what shows the arms that declare none reach the field at all. *)
 
 let payload_server : Config_file.server =
-  { ip_address = "10.0.0.5"; ssh = None; port = None }
+  { ip_address = "10.0.0.5"; ssh = None }
 
 let invoices_mount () =
   Test_helpers.bind_mount ~host:"/srv/myapp/invoices"
@@ -598,35 +594,6 @@ let test_payload_treats_empty_volumes_as_none () =
   check string "an empty list is sent as no list"
     (Yojson.Safe.to_string (service_payload_json None))
     (Yojson.Safe.to_string (service_payload_json (Some [])))
-
-(* deploy_payload drain_grace_period
-
-   The manifest still parses the field, and the payload never carries it: no
-   strategy waits on it any more, and every orchestrator a deploy can reach
-   reads its absence. The fixture declares it, so the omission is the
-   builder's and not the manifest's. *)
-let test_payload_omits_drain_grace_period () =
-  let config =
-    mk_config
-      ~user_service:
-        {
-          (mk_service "web") with
-          servers = [ payload_server ];
-          drain_grace_period = Some 5;
-        }
-      ()
-  in
-  let keys =
-    wire_keys
-      (composed
-       @@ Deploy.payload_for config
-            ~deployments:[ ("web", "v1") ]
-            ~force_traefik_redeploy:false payload_server None
-      |> Deploy.deploy_payload_to_yojson)
-  in
-  check bool "the payload is the service's" true (List.mem "service_name" keys);
-  check bool "no drain_grace_period key at all" false
-    (List.mem "drain_grace_period" keys)
 
 (* version_gate *)
 
@@ -829,9 +796,7 @@ let test_gate_without_volumes_unchanged_at_0_22 () =
    itself stands -- an unreadable box is deliberately not deployed to -- but it
    has to send the operator to bondi.yaml rather than to the network. *)
 let test_a_server_without_an_ssh_block_is_told_so () =
-  let server : Config_file.server =
-    { ip_address = "1.2.3.4"; ssh = None; port = None }
-  in
+  let server : Config_file.server = { ip_address = "1.2.3.4"; ssh = None } in
   match Deploy.reported_orchestrator_version server with
   | Ok version -> Alcotest.fail ("expected a refusal, got: " ^ version)
   | Error msg ->
@@ -1092,7 +1057,6 @@ let gated_server ip : Config_file.server =
           private_key_contents = Some "not-a-real-key";
           private_key_pass = None;
         };
-    port = None;
   }
 
 (* A server beside the payload a deploy of nothing would send it: no service,
@@ -1395,59 +1359,6 @@ let test_mixed_refusals_are_all_reported_and_nothing_is_deployed () =
         false
         (Bondi_common.String_utils.contains ~needle:"deployed to" said)
 
-(* The same property this client's [setup] cases state, owed a second time here:
-   [deploy] is the other command that acts on the configuration, and two commands
-   wired from one module are two call sites either of which can be the one nobody
-   wrote. The wording is pinned once, at the surface, by this command's cram
-   session.
-
-   [api_token] rather than [bind_address] because the two messages are not
-   interchangeable -- one is a stale knob and the other a credential that has to
-   be rotated -- and a deploy that said the wrong one of them would pass a case
-   that only counted lines. *)
-let test_a_declared_api_token_reaches_deploys_output () =
-  let declared : Config_file.t =
-    Client_fixtures.mk_config ~api_token:"not-a-real-token" ()
-  in
-  check bool "the fixture declares something to say" true
-    (Deprecations.messages declared.bondi_server <> []);
-  check (list string) "what deploy says is what the declared fields say"
-    (Deprecations.messages declared.bondi_server)
-    (Deploy.deprecation_notices declared);
-  check (list string) "a configuration declaring neither says nothing" []
-    (Deploy.deprecation_notices (Client_fixtures.mk_config ()))
-
-(* A service that still sets [drain_grace_period] deploys, and is told the
-   setting is ignored. Both arms are the same service, differing only in the
-   field, so the silence of the second is the field's and not a service the
-   notices never look at. *)
-let test_drain_grace_period_notice () =
-  let service drain_grace_period =
-    Client_fixtures.mk_config
-      ~user_service:{ (mk_service "web") with drain_grace_period }
-      ()
-  in
-  (match Deploy.deprecation_notices (service (Some 5)) with
-  | [ notice ] ->
-      check bool
-        ("the notice names the field: " ^ notice)
-        true
-        (Bondi_common.String_utils.contains ~needle:"service.drain_grace_period"
-           notice);
-      check bool
-        ("the notice says it is ignored: " ^ notice)
-        true
-        (Bondi_common.String_utils.contains ~needle:"ignored" notice);
-      check bool
-        ("the notice says what to do: " ^ notice)
-        true
-        (Bondi_common.String_utils.contains ~needle:"Remove" notice)
-  | notices ->
-      failf "expected one notice, got %d: [%s]" (List.length notices)
-        (String.concat " | " notices));
-  check (list string) "a service without the field says nothing" []
-    (Deploy.deprecation_notices (service None))
-
 (* A service with no traefik: block.
 
    One service on one server, deployed by name and built by the command's own
@@ -1745,19 +1656,10 @@ let () =
             test_payload_carries_volumes_when_declared;
           test_case "treats an empty volumes list as none" `Quick
             test_payload_treats_empty_volumes_as_none;
-          test_case "omits drain_grace_period even when declared" `Quick
-            test_payload_omits_drain_grace_period;
           test_case "omits the certificate server when none is named" `Quick
             test_payload_omits_absent_ca_server;
           test_case "carries the certificate server when named" `Quick
             test_payload_carries_ca_server;
-        ] );
-      ( "deprecation notices",
-        [
-          test_case "a declared api_token reaches deploy's output" `Quick
-            test_a_declared_api_token_reaches_deploys_output;
-          test_case "a declared drain_grace_period is said to be ignored" `Quick
-            test_drain_grace_period_notice;
         ] );
       ( "a service without traefik:",
         [

@@ -62,24 +62,16 @@ let a_cron_job : Config_file.cron_job =
     registry_pass = None;
     alert_sinks = None;
     exit_code_severities = None;
-    server = { Config_file.ip_address = "203.0.113.1"; ssh = None; port = None };
+    server = { Config_file.ip_address = "203.0.113.1"; ssh = None };
   }
 
-(* `bind_address` and `api_token` reach nothing. Every field of the record is
-   named all the same, rather than taken from a fixture builder's optional
-   arguments: a field that defaults out of sight is a field nobody chose. The
-   header this file prints says why the two dead ones get no line of their own,
-   so the exclusion is stated where the fixture's reader is rather than only
-   where its author was. *)
+(* Every field of the record is named, rather than taken from a fixture
+   builder's optional arguments: a field that defaults out of sight is a field
+   nobody chose. *)
 let config ~(cron_jobs : Config_file.cron_job list option) : Config_file.t =
   {
     user_service = None;
-    bondi_server =
-      {
-        Config_file.version = deployed_version;
-        bind_address = None;
-        api_token = None;
-      };
+    bondi_server = { Config_file.version = deployed_version };
     traefik = None;
     cron_jobs;
     alloy = None;
@@ -105,15 +97,6 @@ let () =
      # reinterprets: `no-cron` and, with cron jobs configured, `cron`, which\n\
      # additionally carries `--user root`, the spool mount and the\n\
      # /etc/bondi/cron payload mount. The other input is the image tag, which\n\
-     # the script reading this file substitutes for the one under test.\n\
-     #\n\
-     # `bondi_server.bind_address` and `bondi_server.api_token` are named here\n\
-     # because they used to be the other two inputs and are now neither: the\n\
-     # orchestrator publishes no port and is passed no environment, so the\n\
-     # fields are read out of bondi.yaml, reported to the operator as dead and\n\
-     # dropped. There is no value of either that these two lines fail to\n\
-     # cover. The residue the older wording recorded -- that everything\n\
-     # asserted through these lines is asserted against an unauthenticated\n\
-     # API -- went with the API.\n";
+     # the script reading this file substitutes for the one under test.\n";
   print_labelled "no-cron" (config ~cron_jobs:None);
   print_labelled "cron" (config ~cron_jobs:(Some [ a_cron_job ]))

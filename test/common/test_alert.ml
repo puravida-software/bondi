@@ -170,6 +170,25 @@ let test_sink_rejects_non_https () =
   check bool "a url with no scheme is rejected" true
     (Result.is_error (A.sink_of_string "pager.example.com/hook"))
 
+(* A sink URL carries credentials, so a refusal never repeats it. *)
+let test_sink_error_message_omits_url () =
+  let token = "tok3n-s3cret" in
+  let url = "http://hooks.example.com/" ^ token in
+  let message e = A.sink_error_to_string e in
+  check string "non-https message is fixed" "alert sink url must use https"
+    (message (A.Not_https url));
+  check string "invalid message is fixed" "invalid alert sink url"
+    (message (A.Invalid_url url));
+  match A.sink_of_string url with
+  | Ok _ -> fail "an http url should be refused"
+  | Error e ->
+      check bool "the token is not in the message" false
+        (let n = String.length token and m = message e in
+         let rec go i =
+           i + n <= String.length m && (String.sub m i n = token || go (i + 1))
+         in
+         go 0)
+
 let test_sink_rejects_invalid_hostname () =
   check bool "an https url whose host is not a valid hostname is rejected" true
     (Result.is_error (A.sink_of_string "https://bad_host.example.com/hook"))
@@ -237,6 +256,8 @@ let () =
           test_case "rejects non-https urls" `Quick test_sink_rejects_non_https;
           test_case "rejects invalid hostnames" `Quick
             test_sink_rejects_invalid_hostname;
+          test_case "a refusal omits the url" `Quick
+            test_sink_error_message_omits_url;
           test_case "accepts https urls" `Quick test_sink_accepts_https;
           test_case "sinks json round trip" `Quick test_sinks_json_round_trip;
         ] );

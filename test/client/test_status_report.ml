@@ -419,7 +419,7 @@ let cron_config =
           registry_pass = None;
           alert_sinks = None;
           exit_code_severities = None;
-          server = { ip_address = "1.2.3.4"; ssh = None; port = None };
+          server = { ip_address = "1.2.3.4"; ssh = None };
         };
       ]
     ()
